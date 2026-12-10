@@ -1,0 +1,17 @@
+{
+  "name": "lake_shore",
+  "palette": {
+    "water": ["#6f9fb0", "#5d8ea3", "#7aa6a8"],
+    "wood": ["#8b6a4a", "#7a5a40", "#a07a56"],
+    "reed": ["#6b7d4a", "#7d8a4f", "#5c6e44"],
+    "forest": ["#2f5a3f", "#2a4a4a", "#3a5f3a"]
+  },
+  "back": [
+    {"x": 300, "y": 500, "h": 250, "pose": "stand"},
+    {"x": 640, "y": 495, "h": 210, "pose": "stand"},
+    {"x": 460, "y": 472, "h": 170, "pose": "stand"},
+    {"x": 915, "y": 455, "h": 115, "pose": "sit"}
+  ],
+  "front": [{"x": 150, "h": 520}, {"x": 1080, "h": 500}],
+  "sign": null
+}

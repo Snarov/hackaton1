@@ -1,0 +1,12 @@
+{
+  "name": "museum_gallery",
+  "palette": {"wall": ["#ece7dc", "#d8e0e4", "#e8d9c9"], "floor": ["#8a6a4a", "#5b6470", "#a0866a"], "accent": ["#7d2e2e", "#2f6f73", "#3d5a80"]},
+  "back": [
+    {"x": 330, "y": 578, "h": 285, "pose": "stand"},
+    {"x": 470, "y": 562, "h": 240, "pose": "stand"},
+    {"x": 780, "y": 582, "h": 300, "pose": "stand"},
+    {"x": 905, "y": 566, "h": 240, "pose": "stand"}
+  ],
+  "front": [{"x": 190, "h": 520}, {"x": 1010, "h": 500}],
+  "sign": null
+}

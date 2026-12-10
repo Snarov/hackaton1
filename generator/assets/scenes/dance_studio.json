@@ -1,0 +1,13 @@
+{
+  "name": "dance_studio",
+  "palette": {"wall": ["#eee6d8", "#dfe9ea", "#f2e4d0"], "floor": ["#b98a5a", "#9c7a52", "#c9a27a"], "wood": ["#c9a27a", "#b08a5c", "#d9c6a0"], "fabric": ["#2f6f73", "#7a3f3a", "#4a4f7a"]},
+  "back": [
+    {"x": 130, "y": 560, "h": 300, "pose": "stand"},
+    {"x": 360, "y": 520, "h": 260, "pose": "stand"},
+    {"x": 600, "y": 600, "h": 330, "pose": "stand"},
+    {"x": 840, "y": 520, "h": 260, "pose": "stand"},
+    {"x": 1070, "y": 560, "h": 300, "pose": "stand"}
+  ],
+  "front": [{"x": 250, "h": 500}, {"x": 980, "h": 480}],
+  "sign": {"x": 600, "y": 40, "w": 300, "h": 44}
+}

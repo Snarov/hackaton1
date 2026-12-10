@@ -1,0 +1,12 @@
+{
+  "name": "garden",
+  "palette": {"floor": ["#6f9a4f", "#8aa86a", "#5f8a4a"], "wood": ["#c9a27a", "#e6d3b0", "#9b7a5a"], "fabric": ["#e0b24f", "#c0504d", "#ffffff"], "accent": ["#8a4b34", "#3f6e8c", "#4a5a3a"]},
+  "back": [
+    {"x": 150, "y": 560, "h": 300, "pose": "stand"},
+    {"x": 790, "y": 560, "h": 150, "pose": "sit"},
+    {"x": 560, "y": 520, "h": 240, "pose": "stand"},
+    {"x": 1040, "y": 540, "h": 280, "pose": "stand"}
+  ],
+  "front": [{"x": 260, "h": 500}, {"x": 920, "h": 490}],
+  "sign": null
+}

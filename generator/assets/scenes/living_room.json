@@ -1,0 +1,12 @@
+{
+  "name": "living_room",
+  "palette": {"wall": ["#d9cbb2", "#c9d6cf", "#e8ddd0"], "floor": ["#8a6a4a", "#6f6f6f", "#a58560"], "fabric": ["#c0504d", "#4f7d9b", "#7a9a5a"], "accent": ["#2f6f73", "#7a4e9b", "#b5673f"]},
+  "back": [
+    {"x": 470, "y": 500, "h": 190, "pose": "sit"},
+    {"x": 930, "y": 520, "h": 170, "pose": "sit"},
+    {"x": 1120, "y": 610, "h": 330, "pose": "stand"},
+    {"x": 160, "y": 610, "h": 320, "pose": "stand"}
+  ],
+  "front": [{"x": 200, "h": 500}, {"x": 1010, "h": 480}],
+  "sign": null
+}

@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800">
+<defs>
+<linearGradient id="mirrorG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f4fbfc"/><stop offset="0.5" stop-color="#cfe3e6"/><stop offset="1" stop-color="#b7d3d8"/></linearGradient>
+<linearGradient id="skyDs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9d2ea"/><stop offset="1" stop-color="#f3f9fb"/></linearGradient>
+<linearGradient id="floorDs" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0.12"/><stop offset="0.25" stop-color="#000" stop-opacity="0"/></linearGradient>
+</defs>
+<style>.wall{fill:#eee6d8} .floor{fill:#b98a5a} .wood{fill:#c9a27a} .fabric{fill:#2f6f73} .accent{fill:#7a3f3a}</style>
+<g id="bg">
+<rect class="wall" x="0" y="0" width="1200" height="520"/>
+<rect x="0" y="0" width="1200" height="12" fill="#000" fill-opacity="0.08"/>
+<circle cx="200" cy="16" r="12" fill="#fff8e6"/>
+<circle cx="600" cy="16" r="12" fill="#fff8e6"/>
+<circle cx="1000" cy="16" r="12" fill="#fff8e6"/>
+<!-- sign board (plain) -->
+<!-- left window -->
+<rect x="26" y="36" width="260" height="218" fill="#f1ebe0"/>
+<rect x="36" y="46" width="240" height="198" fill="url(#skyDs)"/>
+<rect x="46" y="160" width="40" height="84" fill="#8aa3b0"/>
+<rect x="92" y="140" width="52" height="104" fill="#7b95a3"/>
+<rect x="150" y="170" width="36" height="74" fill="#8aa3b0"/>
+<rect x="192" y="132" width="44" height="112" fill="#7b95a3"/>
+<rect x="240" y="176" width="26" height="68" fill="#8aa3b0"/>
+<rect x="36" y="232" width="240" height="12" fill="#6f9a5a"/>
+<rect x="152" y="46" width="8" height="198" fill="#f1ebe0"/>
+<rect x="36" y="140" width="240" height="6" fill="#f1ebe0"/>
+<rect x="16" y="252" width="280" height="10" rx="2" fill="#d9cbb2"/>
+<!-- right window -->
+<rect x="914" y="36" width="260" height="218" fill="#f1ebe0"/>
+<rect x="924" y="46" width="240" height="198" fill="url(#skyDs)"/>
+<rect x="934" y="168" width="40" height="76" fill="#8aa3b0"/>
+<rect x="980" y="140" width="52" height="104" fill="#7b95a3"/>
+<rect x="1038" y="176" width="36" height="68" fill="#8aa3b0"/>
+<rect x="1080" y="126" width="44" height="118" fill="#7b95a3"/>
+<rect x="1128" y="164" width="26" height="80" fill="#8aa3b0"/>
+<rect x="924" y="232" width="240" height="12" fill="#6f9a5a"/>
+<rect x="1044" y="46" width="8" height="198" fill="#f1ebe0"/>
+<rect x="924" y="140" width="240" height="6" fill="#f1ebe0"/>
+<rect x="904" y="252" width="280" height="10" rx="2" fill="#d9cbb2"/>
+<!-- mirror wall -->
+<rect x="322" y="80" width="556" height="390" fill="url(#mirrorG)"/>
+<rect x="322" y="80" width="556" height="390" fill="none" stroke="#5a4330" stroke-width="6"/>
+<rect x="360" y="110" width="90" height="150" fill="#ffffff" fill-opacity="0.35"/>
+<rect x="750" y="110" width="90" height="150" fill="#ffffff" fill-opacity="0.35"/>
+<rect x="330" y="400" width="540" height="70" fill="#e6d2b0" fill-opacity="0.25"/>
+<path d="M480 80 V470 M600 80 V470 M720 80 V470" stroke="#a9c6cb" stroke-width="2"/>
+<rect x="470" y="110" width="20" height="150" fill="#ffffff" fill-opacity="0.18"/>
+<!-- speakers on wall -->
+<rect x="40" y="300" width="72" height="96" rx="4" fill="#1f2226"/>
+<circle cx="76" cy="326" r="22" fill="#2d3238"/>
+<circle cx="76" cy="326" r="10" fill="#444b52"/>
+<circle cx="76" cy="370" r="16" fill="#2d3238"/>
+<rect x="1088" y="300" width="72" height="96" rx="4" fill="#1f2226"/>
+<circle cx="1124" cy="326" r="22" fill="#2d3238"/>
+<circle cx="1124" cy="326" r="10" fill="#444b52"/>
+<circle cx="1124" cy="370" r="16" fill="#2d3238"/>
+<!-- ballet barre on the mirror wall -->
+<rect x="24" y="404" width="1152" height="10" rx="4" fill="#d9c6a0"/>
+<rect x="24" y="406" width="1152" height="3" fill="#ffffff" fill-opacity="0.4"/>
+<rect x="60" y="414" width="6" height="60" fill="#b8a07a"/>
+<rect x="296" y="414" width="6" height="60" fill="#b8a07a"/>
+<rect x="302" y="414" width="6" height="60" fill="#b8a07a" opacity="0"/>
+<rect x="1134" y="414" width="6" height="60" fill="#b8a07a"/>
+<rect x="890" y="414" width="6" height="60" fill="#b8a07a"/>
+<rect x="596" y="414" width="6" height="60" fill="#b8a07a" opacity="0"/>
+<rect x="54" y="470" width="18" height="8" rx="3" fill="#a08a64"/>
+<rect x="290" y="470" width="18" height="8" rx="3" fill="#a08a64"/>
+<rect x="1128" y="470" width="18" height="8" rx="3" fill="#a08a64"/>
+<rect x="884" y="470" width="18" height="8" rx="3" fill="#a08a64"/>
+<!-- skirting -->
+<rect x="0" y="512" width="1200" height="12" fill="#e4d5b8"/>
+<!-- wooden floor with perspective boards -->
+<rect class="floor" x="0" y="524" width="1200" height="276"/>
+<rect x="0" y="524" width="1200" height="120" fill="url(#floorDs)"/>
+<path d="M0 560 H1200 M0 600 H1200 M0 650 H1200 M0 710 H1200 M0 770 H1200" stroke="#7d5a38" stroke-width="2" fill="none"/>
+<path d="M600 524 L0 800 M600 524 L240 800 M600 524 L480 800 M600 524 L720 800 M600 524 L960 800 M600 524 L1200 800" stroke="#7d5a38" stroke-width="2" fill="none" stroke-opacity="0.7"/>
+<ellipse cx="260" cy="552" rx="220" ry="5" fill="#000" fill-opacity="0.0"/>
+<!-- light pools on floor -->
+<ellipse cx="350" cy="586" rx="170" ry="16" fill="#fff6d8" fill-opacity="0.18"/>
+<ellipse cx="850" cy="590" rx="190" ry="18" fill="#fff6d8" fill-opacity="0.18"/>
+<!-- standing-dancer shadows -->
+<ellipse cx="130" cy="562" rx="48" ry="8" fill="#000" fill-opacity="0.18"/>
+<ellipse cx="360" cy="524" rx="40" ry="6" fill="#000" fill-opacity="0.18"/>
+<ellipse cx="600" cy="602" rx="54" ry="9" fill="#000" fill-opacity="0.18"/>
+<ellipse cx="840" cy="524" rx="40" ry="6" fill="#000" fill-opacity="0.18"/>
+<ellipse cx="1070" cy="562" rx="48" ry="8" fill="#000" fill-opacity="0.18"/>
+</g>
+<g id="mid">
+<!-- bench with towel and bottle -->
+<rect x="884" y="612" width="150" height="10" rx="2" class="wood"/>
+<rect x="896" y="622" width="8" height="30" fill="#8a6a4a"/>
+<rect x="1010" y="622" width="8" height="30" fill="#8a6a4a"/>
+<rect x="940" y="596" width="30" height="16" rx="3" fill="#2f6f73"/>
+<rect x="990" y="590" width="10" height="22" rx="3" fill="#4f8fb0"/>
+<rect x="988" y="584" width="14" height="8" rx="2" fill="#3e7a98"/>
+<!-- rolled exercise mats at left -->
+<rect x="40" y="628" width="110" height="26" rx="13" class="fabric"/>
+<rect x="46" y="654" width="104" height="22" rx="11" fill="#7a3f3a"/>
+<ellipse cx="40" cy="641" rx="13" ry="13" fill="#245356"/>
+<rect x="150" y="640" width="60" height="18" rx="9" fill="#e0b24f"/>
+</g>
+<g id="fg">
+<rect x="1000" y="760" width="170" height="10" rx="3" fill="#8a6a4a"/>
+<rect x="1000" y="770" width="170" height="8" fill="#5e4329"/>
+<path d="M0 800 Q30 748 90 742 Q74 786 0 800Z" fill="#4f8a4b"/>
+</g>
+</svg>

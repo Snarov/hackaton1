@@ -1,0 +1,7 @@
+out/
+.venv/
+__pycache__/
+.runs/
+reference-harness/data/
+.claude/settings.local.json
+*.pyc

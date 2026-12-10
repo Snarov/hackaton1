@@ -1,0 +1,13 @@
+{
+  "name": "kitchen",
+  "palette": {"wall": ["#e7e1d4", "#f3e6d3", "#dfe6e0"], "floor": ["#c9b89a", "#8f8a80", "#b9a48a"], "fabric": ["#c0504d", "#4f7d9b", "#e0b24f"], "wood": ["#b07d4f", "#8a5a38", "#d2b48c"], "accent": ["#3f8f8c", "#c9703f", "#6f8f4f"]},
+  "back": [
+    {"x": 120, "y": 600, "h": 320, "pose": "stand"},
+    {"x": 340, "y": 545, "h": 160, "pose": "sit"},
+    {"x": 600, "y": 545, "h": 160, "pose": "sit"},
+    {"x": 830, "y": 545, "h": 160, "pose": "sit"},
+    {"x": 980, "y": 600, "h": 330, "pose": "stand"}
+  ],
+  "front": [{"x": 220, "h": 500}, {"x": 1010, "h": 490}],
+  "sign": null
+}

@@ -1,0 +1,12 @@
+{
+  "name": "vet_clinic",
+  "palette": {"wall": ["#e7f0ec", "#f3ead8", "#dfe9f0"], "floor": ["#c9d6cf", "#d8cfc0", "#bfd0d8"], "accent": ["#2f6f73", "#c9735a", "#6d8fb0"], "fabric": ["#4f7f87", "#8e5b6b", "#5a7a4f"]},
+  "back": [
+    {"x": 500, "y": 500, "h": 220, "pose": "sit"},
+    {"x": 700, "y": 500, "h": 220, "pose": "sit"},
+    {"x": 300, "y": 565, "h": 300, "pose": "stand"},
+    {"x": 1000, "y": 568, "h": 300, "pose": "stand"}
+  ],
+  "front": [{"x": 150, "h": 500}, {"x": 1050, "h": 480}],
+  "sign": {"x": 600, "y": 250, "w": 340, "h": 56}
+}

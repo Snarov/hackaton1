@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800">
+<defs>
+<linearGradient id="skyK" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9d4ea"/><stop offset="1" stop-color="#f1f8f4"/></linearGradient>
+<linearGradient id="stoneK" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffffff" stop-opacity="0.25"/><stop offset="1" stop-color="#000000" stop-opacity="0.08"/></linearGradient>
+</defs>
+<style>.wall{fill:#e7e1d4} .floor{fill:#c9b89a} .fabric{fill:#c0504d} .accent{fill:#3f8f8c} .wood{fill:#b07d4f} .plant{fill:#4f8a4b}</style>
+<g id="bg">
+<rect class="wall" x="0" y="0" width="1200" height="560"/>
+<!-- tiled backsplash -->
+<rect x="0" y="300" width="1200" height="160" fill="#cfe3e0"/>
+<path d="M0 330 H1200 M0 360 H1200 M0 390 H1200 M0 420 H1200 M0 450 H1200 M40 300 V460 M80 300 V460 M120 300 V460 M160 300 V460 M200 300 V460 M240 300 V460 M280 300 V460 M320 300 V460 M360 300 V460 M400 300 V460 M440 300 V460 M480 300 V460 M520 300 V460 M560 300 V460 M600 300 V460 M640 300 V460 M680 300 V460 M720 300 V460 M760 300 V460 M800 300 V460 M840 300 V460 M880 300 V460 M920 300 V460 M960 300 V460 M1000 300 V460 M1040 300 V460 M1080 300 V460 M1120 300 V460 M1160 300 V460" stroke="#ffffff" stroke-opacity="0.75" stroke-width="2" fill="none"/>
+<!-- window above sink -->
+<rect x="476" y="86" width="248" height="240" fill="#efe8dc"/>
+<rect x="486" y="96" width="228" height="220" fill="url(#skyK)"/>
+<circle cx="680" cy="130" r="16" fill="#fff6d6"/>
+<rect x="486" y="262" width="228" height="54" fill="#6f9a5a"/>
+<ellipse cx="530" cy="236" rx="30" ry="36" fill="#4f7d4a"/>
+<rect x="527" y="264" width="6" height="30" fill="#5a4330"/>
+<ellipse cx="640" cy="230" rx="26" ry="32" fill="#4a7646"/>
+<rect x="637" y="256" width="6" height="30" fill="#5a4330"/>
+<rect x="600" y="96" width="8" height="220" fill="#efe8dc"/>
+<rect x="486" y="206" width="228" height="8" fill="#efe8dc"/>
+<rect x="470" y="326" width="260" height="10" rx="3" fill="#d9cbb2"/>
+<!-- upper cabinets -->
+<rect x="30" y="110" width="410" height="186" class="wood"/>
+<rect x="44" y="124" width="98" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="152" y="124" width="98" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="260" y="124" width="98" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="368" y="124" width="60" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="128" y="190" width="5" height="20" fill="#e7c98a"/>
+<rect x="236" y="190" width="5" height="20" fill="#e7c98a"/>
+<rect x="344" y="190" width="5" height="20" fill="#e7c98a"/>
+<rect x="760" y="110" width="320" height="186" class="wood"/>
+<rect x="774" y="124" width="140" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="926" y="124" width="140" height="158" rx="3" fill="none" stroke="#8a5f38" stroke-width="3"/>
+<rect x="760" y="104" width="320" height="8" fill="#8a5f38"/>
+<rect x="30" y="104" width="410" height="8" fill="#8a5f38"/>
+<rect x="898" y="190" width="5" height="20" fill="#e7c98a"/>
+<rect x="906" y="190" width="5" height="20" fill="#e7c98a"/>
+<!-- hanging pans and rails -->
+<rect x="60" y="318" width="340" height="5" fill="#6b6f72"/>
+<rect x="800" y="318" width="250" height="5" fill="#6b6f72"/>
+<rect x="219" y="323" width="2" height="12" fill="#6b6f72"/>
+<rect x="289" y="323" width="2" height="12" fill="#6b6f72"/>
+<circle cx="220" cy="356" r="24" fill="#3a3f44"/>
+<circle cx="220" cy="356" r="18" fill="#555b61"/>
+<rect x="242" y="352" width="30" height="7" rx="3" fill="#2a2d30"/>
+<circle cx="290" cy="352" r="26" fill="#444a50"/>
+<circle cx="290" cy="352" r="20" fill="#60686f"/>
+<rect x="314" y="348" width="30" height="7" rx="3" fill="#2a2d30"/>
+<circle cx="366" cy="356" r="22" fill="#3a3f44"/>
+<circle cx="366" cy="356" r="16" fill="#555b61"/>
+<circle cx="830" cy="352" r="26" fill="#3a3f44"/>
+<circle cx="830" cy="352" r="20" fill="#555b61"/>
+<rect x="852" y="348" width="30" height="7" rx="3" fill="#2a2d30"/>
+<circle cx="902" cy="354" r="24" fill="#444a50"/>
+<circle cx="902" cy="354" r="18" fill="#60686f"/>
+<rect x="922" y="350" width="30" height="7" rx="3" fill="#2a2d30"/>
+<rect x="972" y="346" width="40" height="18" rx="4" fill="#3a3f44"/>
+<rect x="976" y="330" width="4" height="16" fill="#6b6f72"/>
+<rect x="1000" y="330" width="4" height="16" fill="#6b6f72"/>
+<rect x="1008" y="340" width="26" height="30" rx="4" fill="#5b6268"/>
+<!-- counters (bg) -->
+<rect x="0" y="462" width="420" height="10" fill="#e9e4da"/>
+<rect x="0" y="472" width="420" height="90" fill="#f3efe6"/>
+<rect x="0" y="472" width="420" height="90" fill="url(#stoneK)"/>
+<rect x="104" y="476" width="2" height="84" fill="#c9c1b2"/>
+<rect x="208" y="476" width="2" height="84" fill="#c9c1b2"/>
+<rect x="250" y="452" width="130" height="8" fill="#2b2b2b"/>
+<rect x="262" y="480" width="110" height="82" fill="#2b2b2b"/>
+<rect x="268" y="469" width="98" height="4" fill="#cfcfcf"/>
+<circle cx="290" cy="458" r="9" fill="none" stroke="#444" stroke-width="3"/>
+<circle cx="340" cy="458" r="9" fill="none" stroke="#444" stroke-width="3"/>
+<rect x="300" y="500" width="4" height="22" fill="#9a9a9a"/>
+<rect x="440" y="462" width="300" height="10" fill="#e9e4da"/>
+<rect x="440" y="472" width="300" height="90" fill="#f3efe6"/>
+<rect x="440" y="472" width="300" height="90" fill="url(#stoneK)"/>
+<rect x="540" y="464" width="120" height="6" fill="#aeb6bb"/>
+<rect x="596" y="396" width="6" height="68" fill="#bfc5c9"/>
+<rect x="602" y="388" width="24" height="7" fill="#bfc5c9"/>
+<rect x="620" y="388" width="6" height="22" fill="#bfc5c9"/>
+<rect x="454" y="430" width="18" height="32" rx="4" fill="#cfe0c9"/>
+<rect x="476" y="436" width="16" height="26" rx="4" fill="#f0d58c"/>
+<rect x="698" y="432" width="22" height="30" rx="4" fill="#e8b6a0"/>
+<rect x="455" y="424" width="16" height="6" fill="#c0504d"/>
+<rect x="700" y="424" width="18" height="6" fill="#2f6f73"/>
+<rect x="740" y="462" width="340" height="10" fill="#e9e4da"/>
+<rect x="740" y="472" width="340" height="90" fill="#f3efe6"/>
+<rect x="740" y="472" width="340" height="90" fill="url(#stoneK)"/>
+<rect x="846" y="476" width="2" height="84" fill="#c9c1b2"/>
+<rect x="960" y="476" width="2" height="84" fill="#c9c1b2"/>
+<rect x="790" y="432" width="26" height="30" rx="5" fill="#c8e0c4"/>
+<rect x="788" y="425" width="30" height="8" rx="2" fill="#c0504d"/>
+<rect x="822" y="436" width="22" height="26" rx="5" fill="#b5462f"/>
+<rect x="820" y="430" width="26" height="7" rx="2" fill="#d9cbb2"/>
+<ellipse cx="896" cy="448" rx="24" ry="12" fill="#e0834f"/>
+<ellipse cx="896" cy="444" rx="18" ry="7" fill="#f09a6a"/>
+<rect x="940" y="452" width="90" height="10" rx="2" fill="#d9b35a"/>
+<circle cx="1000" cy="440" r="9" fill="#d8402f"/>
+<circle cx="1016" cy="444" r="8" fill="#d8402f"/>
+<rect x="1040" y="446" width="10" height="16" fill="#c9a27a"/>
+<!-- fridge -->
+<rect x="1090" y="130" width="100" height="432" rx="4" fill="#e8edf0"/>
+<rect x="1090" y="130" width="100" height="6" fill="#ffffff" fill-opacity="0.6"/>
+<rect x="1090" y="338" width="100" height="3" fill="#b8c2c8"/>
+<rect x="1100" y="170" width="6" height="70" rx="3" fill="#9aa3a8"/>
+<rect x="1100" y="370" width="6" height="70" rx="3" fill="#9aa3a8"/>
+<rect x="1150" y="220" width="12" height="20" fill="#c0504d" fill-opacity="0.8"/>
+<rect x="1150" y="410" width="12" height="18" fill="#2f6f73" fill-opacity="0.8"/>
+<!-- dining chairs behind table (bg) -->
+<rect x="294" y="398" width="92" height="110" rx="10" fill="#7b5a3c"/>
+<rect x="302" y="410" width="76" height="8" fill="#5e4329"/>
+<rect x="554" y="398" width="92" height="110" rx="10" fill="#7b5a3c"/>
+<rect x="562" y="410" width="76" height="8" fill="#5e4329"/>
+<rect x="784" y="398" width="92" height="110" rx="10" fill="#7b5a3c"/>
+<rect x="792" y="410" width="76" height="8" fill="#5e4329"/>
+<!-- floor tiles -->
+<rect class="floor" x="0" y="560" width="1200" height="240"/>
+<path d="M0 600 H1200 M0 640 H1200 M0 680 H1200 M0 720 H1200 M0 760 H1200 M0 580 H1200 M120 560 L60 800 M240 560 L200 800 M360 560 L340 800 M480 560 L480 800 M600 560 L620 800 M720 560 L760 800 M840 560 L900 800 M960 560 L1040 800 M1080 560 L1180 800" stroke="#a89672" stroke-width="2" fill="none"/>
+<ellipse cx="900" cy="606" rx="10" ry="4" fill="#000" fill-opacity="0"/>
+<ellipse cx="200" cy="604" rx="90" ry="10" fill="#000" fill-opacity="0.15"/>
+<ellipse cx="560" cy="606" rx="320" ry="12" fill="#000" fill-opacity="0.12"/>
+</g>
+<g id="mid">
+<!-- dining table with cloth -->
+<rect x="236" y="534" width="668" height="14" class="fabric"/>
+<rect x="236" y="546" width="668" height="5" fill="#000" fill-opacity="0.15"/>
+<path d="M236 548 H904 V596 Q904 602 898 602 H242 Q236 602 236 596Z" class="fabric"/>
+<rect x="236" y="548" width="668" height="4" fill="#ffffff" fill-opacity="0.12"/>
+<rect x="290" y="550" width="20" height="52" fill="#ffffff" fill-opacity="0.12"/>
+<rect x="450" y="550" width="20" height="52" fill="#ffffff" fill-opacity="0.12"/>
+<rect x="610" y="550" width="20" height="52" fill="#ffffff" fill-opacity="0.12"/>
+<rect x="770" y="550" width="20" height="52" fill="#ffffff" fill-opacity="0.12"/>
+<!-- jars -->
+<rect x="262" y="492" width="30" height="42" rx="6" fill="#c8e0c4" fill-opacity="0.9"/>
+<rect x="262" y="486" width="30" height="8" rx="2" fill="#c0504d"/>
+<rect x="300" y="496" width="26" height="38" rx="6" fill="#f0d58c"/>
+<rect x="300" y="490" width="26" height="8" rx="2" fill="#3e7a4a"/>
+<rect x="700" y="494" width="28" height="40" rx="6" fill="#e8b6a0"/>
+<rect x="700" y="488" width="28" height="8" rx="2" fill="#2f6f73"/>
+<rect x="738" y="498" width="24" height="36" rx="6" fill="#b5462f"/>
+<rect x="738" y="492" width="24" height="8" rx="2" fill="#d9cbb2"/>
+<!-- bowl of greens and vegetables -->
+<ellipse cx="480" cy="528" rx="28" ry="9" fill="#f3efe6"/>
+<ellipse cx="478" cy="520" rx="22" ry="10" fill="#5a9a4a"/>
+<ellipse cx="490" cy="516" rx="14" ry="7" fill="#7cb865"/>
+<circle cx="800" cy="522" r="12" fill="#d8402f"/>
+<circle cx="820" cy="528" r="11" fill="#c93a2a"/>
+<circle cx="812" cy="508" r="10" fill="#e0493a"/>
+<ellipse cx="866" cy="524" rx="20" ry="8" fill="#5a9a4a" transform="rotate(-8 866 524)"/>
+<ellipse cx="866" cy="524" rx="14" ry="4" fill="#9bcf7f" transform="rotate(-8 866 524)"/>
+<path d="M632 530 L668 520 L670 526 L636 534Z" fill="#e0834f"/>
+<circle cx="640" cy="522" r="10" fill="#b07a4a"/>
+<path d="M560 528 Q574 500 590 524 Q582 530 560 528Z" fill="#e0b24f"/>
+<ellipse cx="926" cy="526" rx="24" ry="12" fill="#e0a34f"/>
+<ellipse cx="926" cy="522" rx="16" ry="6" fill="#f0c47a"/>
+<rect x="382" y="526" width="18" height="8" rx="2" fill="#f0e6d2"/>
+</g>
+<g id="fg">
+<circle cx="110" cy="752" r="24" fill="#d8402f"/>
+<circle cx="112" cy="748" r="6" fill="#ffffff" fill-opacity="0.35"/>
+<ellipse cx="200" cy="786" rx="56" ry="13" fill="#5a9a4a"/>
+<path d="M1100 800 Q1080 738 1130 706 Q1150 760 1100 800Z" fill="#4f8a4b"/>
+<path d="M1120 800 Q1150 760 1190 742 Q1180 790 1120 800Z" fill="#3e7a3c"/>
+</g>
+</svg>
