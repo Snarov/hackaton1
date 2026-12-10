@@ -58,7 +58,9 @@
    ```
    python3 deploy/make_keys.py --count 60
    ```
-   Ключи дописываются в `deploy/keys/keys.tsv`. Шлюз перечитывает файл сам, поэтому ключи можно выдавать и отзывать прямо во время вечера: удалённая строка — отозванный ключ.
+   Ключи дописываются в `deploy/keys/keys.tsv`. У кого ключ уже есть, тому новый не выдаётся: повторный запуск дописывает только новых. Шлюз перечитывает файл сам, поэтому ключи можно выдавать и отзывать прямо во время вечера: удалённая строка — отозванный ключ.
+
+   Выдавать ключи по одному можно и через агента — сервер ключей, см. ниже.
 6. **Запуск:**
    ```
    cd deploy
@@ -104,6 +106,32 @@
 python3 -m generator.gateway МИР --base miniweb.localhost --scheme http --port 8090 --public-port 8090 --keys deploy/keys/keys.tsv
 ```
 Сайты тогда открываются по адресам `http://<сайт>.miniweb.localhost:8090/`.
+
+## Сервер ключей (MCP)
+
+`deploy/keys_mcp.py` — MCP-сервер с одним инструментом `createKeyIfNotExist(uid)`. Им ключи выдаёт агент организатора или бот регистрации:
+- у участника `uid` ключа нет — создаёт ключ и возвращает его: `{"uid": …, "key": …, "existing": false}`;
+- ключ уже есть — новый не создаёт и возвращает существующий: `{"uid": …, "key": …, "existing": true}`. Так участник, потерявший ключ, получает его снова.
+
+`uid` — имя участника или команды, до 128 символов, без табуляций и переводов строк. Ключи пишутся в тот же `keys/keys.tsv`, что и у `make_keys.py`, под блокировкой файла, так что оба можно запускать одновременно. Шлюз подхватывает новый ключ сам, через несколько секунд. Зависимостей нет, только Python 3.11+.
+
+**stdio** — агент запускает сервер сам. Проще всего — через ssh, тогда наружу ничего не открывается:
+```
+claude mcp add miniweb-keys -- ssh user@server python3 /srv/hackaton1/deploy/keys_mcp.py
+```
+Локально, на копии ключей: `claude mcp add miniweb-keys -- python3 deploy/keys_mcp.py`.
+
+**Streamable HTTP** — сервер постоянно работает на машине мини-веба, слушает только `127.0.0.1:9100/mcp` и требует токен:
+```
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))'   # → KEYS_MCP_TOKEN в deploy/.env
+docker compose --profile mcp up -d
+```
+Без Docker: `KEYS_MCP_TOKEN=… python3 deploy/keys_mcp.py --http 9100`. С ноутбука организатора — через туннель:
+```
+ssh -N -L 9100:127.0.0.1:9100 user@server
+claude mcp add --transport http miniweb-keys http://127.0.0.1:9100/mcp --header "Authorization: Bearer <токен>"
+```
+Без токена сервер отвечает 401, запросы с чужого `Origin` — 403.
 
 ## Нагрузочный тест
 

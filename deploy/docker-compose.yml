@@ -40,5 +40,23 @@ services:
       nofile: 65536
     restart: unless-stopped
 
+  # Сервер ключей (MCP, Streamable HTTP на 127.0.0.1:9100/mcp), по желанию: docker compose --profile mcp up -d
+  # Токен — KEYS_MCP_TOKEN в .env. Снаружи не виден; с ноутбука — через ssh -L 9100:127.0.0.1:9100.
+  keys-mcp:
+    profiles: ["mcp"]
+    image: python:3.13-alpine
+    network_mode: host
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app
+    command: python deploy/keys_mcp.py --http 9100 --keys /keys/keys.tsv
+    environment:
+      KEYS_MCP_TOKEN: ${KEYS_MCP_TOKEN:-}
+    volumes:
+      - ./keys_mcp.py:/app/deploy/keys_mcp.py:ro
+      - ./make_keys.py:/app/deploy/make_keys.py:ro
+      - ./keys:/keys
+    stop_signal: SIGINT
+    restart: unless-stopped
+
 volumes:
   nginx-logs:
