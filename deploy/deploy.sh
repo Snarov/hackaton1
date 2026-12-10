@@ -111,7 +111,7 @@ code() {
   local st; st=$(mktemp -d)
   mkdir -p "$st/deploy" "$st/generator"
   cp deploy/docker-compose.yml deploy/nginx.conf deploy/locations.conf deploy/keys_mcp.py deploy/make_keys.py "deploy/server-$SCHEME.conf" "$st/deploy/"
-  cp generator/gateway.py generator/limits.py "$st/generator/"
+  cp generator/gateway.py generator/limits.py generator/landing.html "$st/generator/"
   if [ "$SCHEME" = https ]; then
     case ${CERT:-letsencrypt} in selfsigned) cp deploy/local_cert.sh "$st/deploy/" ;; *) cp deploy/acme_hook.sh "$st/deploy/" ;; esac
   fi
@@ -309,7 +309,9 @@ verify() {
   curl_() { curl -s --max-time 40 ${BIND:+--interface "$BIND"} ${ca:+--cacert "$ca"} "$@"; }
   key=$(smoke_key)
   [ "$SCHEME" = https ] && expect "http -> https (редирект)" 308 "$(curl_ -o /dev/null -w '%{http_code}' "http://$BASE/")"
-  expect "без ключа" 401 "$(curl_ -o /dev/null -w '%{http_code}' "$SCHEME://$BASE/")"
+  body=$(curl_ -H 'Accept: text/html' "$SCHEME://$BASE/")
+  grep -q 'Перейти в мир' <<< "$body" && ok "главная страница без ключа" || bad "на корне без ключа нет главной страницы"
+  expect "без ключа" 401 "$(curl_ -o /dev/null -w '%{http_code}' "$SCHEME://$BASE/search")"
   expect "чужой ключ" 401 "$(curl_ -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer 00000000zzzzzzzz' "$SCHEME://$BASE/")"
   expect "каталог" 200 "$(curl_ -o /tmp/mw-catalog.html -w '%{http_code}' -H "Authorization: Bearer $key" "$SCHEME://$BASE/?q=")"
   grep -q 'Все сайты' /tmp/mw-catalog.html && ok "в каталоге есть «Все сайты»" || bad "каталог без «Все сайты»"
@@ -334,7 +336,7 @@ verify() {
     else echo "  --   в первых 12 страницах выдачи нет картинок, картинку не проверяли"; fi
   else bad "в выдаче нет ссылки на сайт"; fi
   # гостевой доступ из браузера: страница-проверка, гостевой ключ в cookie, 1 страница в секунду
-  body=$(curl_ -H 'Accept: text/html' "$SCHEME://$BASE/")
+  body=$(curl_ -H 'Accept: text/html' "$SCHEME://$BASE/search")
   grep -q 'Проверяем браузер' <<< "$body" && ok "браузеру без ключа — страница-проверка" || bad "браузеру без ключа нет страницы-проверки"
   expect "гостевой ключ без заголовков браузера" 403 "$(curl_ -o /dev/null -w '%{http_code}' -X POST "$SCHEME://$BASE/.mw-guest")"
   local guest
@@ -345,8 +347,14 @@ verify() {
   if [ -n "$guest" ]; then
     ok "гостевой ключ выдан браузеру"
     sleep 1
-    expect "гость: страница" 200 "$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q=")"
-    expect "гость: вторая страница сразу" 429 "$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q=")"
+    local gc; gc=$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q=")
+    [ "$gc" = 503 ] && { sleep 1; gc=$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q="); }  # задуманный сбой
+    expect "гость: страница" 200 "$gc"
+    # три страницы разом: гостям с адреса — 1 страница в секунду на всех, значит, пройдёт ровно одна. Разом, а не
+    # подряд: если первый ответ из задуманно медленных (1–3 с), лимит успеет восстановиться к второму запросу
+    sleep 1
+    local three; three=$(for _ in 1 2 3; do curl_ -o /dev/null -w '%{http_code}\n' -b "mwkey=$guest" "$SCHEME://$BASE/?q=" & done; wait)
+    expect "гость: три страницы разом — прошла одна" 1 "$(grep -cv '^429$' <<< "$three")"
   else bad "гостевой ключ браузеру не выдан"; fi
   expect "нет такого сайта" 404 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$SCHEME://net-takogo-sajta.$BASE/")"
   local t; t=$(for _ in $(seq 1 15); do curl_ -o /dev/null -w '%{time_total}\n' -H "Authorization: Bearer $key" "$url"; done | sort -n | awk '{a[NR]=$1} END{printf "p50 %.0f мс, макс %.0f мс", a[int((NR+1)/2)]*1000, a[NR]*1000}')

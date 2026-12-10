@@ -6,7 +6,9 @@
 
 Сайт `bagokorp.example` из папки мира живёт по адресу `https://bagokorp.<base>/`. Сайты друг на друга не
 ссылаются; на корневом домене `https://<base>/` — поисковик мини-веба: `/?q=слова` — поиск, `/?q=` (пустой
-запрос, кнопка «Все сайты») — каталог всех сайтов. Индекс строит generator/search_index.py.
+запрос, кнопка «Все сайты») — каталог всех сайтов; `/search` — пустая страница поиска. Индекс строит
+generator/search_index.py. Браузер без заголовка Authorization на `https://<base>/` получает главную страницу
+(generator/landing.html, без ключа и лимитов): что это за мир и вопрос задания; её кнопка ведёт на `/search`.
 Ссылки на страницах шлюз переписывает на лету: `/сайт.example/путь/` -> `/путь/`. Текст страниц и картинки
 не трогает: имя сайта в подвале страницы и в адресах на картинках остаётся `сайт.example`.
 
@@ -15,8 +17,11 @@
 
 Гостевой доступ (раздел ["гость"] в config.toml): человеку в браузере ключ не нужен. Браузер без ключа получает
 страницу-проверку; её скрипт делает POST /.mw-guest, и шлюз ставит cookie mwkey с гостевым ключом на домен
-мини-веба (все поддомены). Гостевой ключ подписан секретом шлюза и живёт сутки; лимиты у него жёсткие — 1 страница
-в секунду, картинки отдельно. Выдача ключей ограничена на адрес. Ключ ищется сначала в Authorization, потом в cookie.
+мини-веба (все поддомены). Гостевой ключ подписан секретом шлюза, привязан к адресу клиента и живёт сутки; лимиты
+у него жёсткие — 1 страница в секунду, картинки отдельно. Выдача ключей ограничена на адрес, и все гости с одного
+адреса делят общий лимит («... с адреса» в разделе «гость»): сколько гостевых ключей ни набери, быстрее не станет.
+Гостевой ключ принимается только из cookie (в Authorization — только личный) и только с адреса, которому выдан.
+Адрес клиента за nginx — X-Real-IP: nginx ставит его сам, затирая присланный клиентом.
 
 Шлюз ведёт себя как настоящий интернет: задержка, иногда сбой 503, частые запросы — 429 с Retry-After,
 за напор — блокировка 403 (generator/limits.py, раздел ["сервер"] в config.toml). Лимиты — на ключ.
@@ -49,6 +54,7 @@ from pathlib import Path
 from .limits import Limits
 
 CONFIG = Path(__file__).resolve().parent.parent / "config.toml"
+LANDING = Path(__file__).resolve().parent / "landing.html"
 TYPES = {".html": "text/html; charset=utf-8", ".jpg": "image/jpeg", ".png": "image/png"}
 IMAGES = {".jpg", ".png", ".gif", ".svg", ".webp", ".ico"}
 LINK = re.compile(r'(href|src)="/([a-z0-9-]+)\.example(/[^"]*)?"')
@@ -103,36 +109,50 @@ class Guests:
 
     def __init__(self, cfg: dict, secret: bytes, base: str, secure: bool):
         self.c, self.secret, self.base, self.secure = cfg, secret, base, secure
+        # корзины на адрес: выдача ключей, страницы и картинки всех гостей с этого адреса вместе
         self.ips: dict[str, tuple[float, float]] = {}
+        self.pages: dict[str, tuple[float, float]] = {}
+        self.images: dict[str, tuple[float, float]] = {}
 
     def sign(self, body: str) -> str:
         return hmac.new(self.secret, body.encode(), hashlib.sha256).hexdigest()[:16]
 
-    def valid(self, key: str) -> bool:
+    def valid(self, key: str, ip: str) -> bool:
+        """Ключ подписан нами, не истёк и выдан этому адресу: чужой или унесённый на другой адрес ключ не годится."""
         m = GUEST_KEY.fullmatch(key)
         if not m:
             return False
         exp, rnd, sig = m.groups()
-        return int(exp, 16) > time.time() and hmac.compare_digest(sig, self.sign(f"{exp}-{rnd}"))
+        return int(exp, 16) > time.time() and hmac.compare_digest(sig, self.sign(f"{exp}-{rnd}-{ip}"))
 
-    def new_key(self) -> str:
+    def new_key(self, ip: str) -> str:
         exp = f"{int(time.time() + self.c['срок ключа, ч'] * 3600):x}"
         rnd = secrets.token_hex(4)
-        return f"g-{exp}-{rnd}-{self.sign(f'{exp}-{rnd}')}"
+        return f"g-{exp}-{rnd}-{self.sign(f'{exp}-{rnd}-{ip}')}"
+
+    @staticmethod
+    def take(store: dict, ip: str, rate: float, cap: float) -> float:
+        """Корзина токенов на адрес: 0 — можно, иначе через сколько секунд."""
+        now = time.monotonic()
+        if len(store) > 100000:
+            store.clear()
+        tokens, last = store.get(ip, (cap, now))
+        tokens = min(cap, tokens + (now - last) * rate)
+        if tokens < 1:
+            store[ip] = (tokens, now)
+            return (1 - tokens) / rate
+        store[ip] = (tokens - 1, now)
+        return 0.0
 
     def allow(self, ip: str) -> float:
         """Можно ли выдать ключ на адрес: 0 — да, иначе через сколько секунд."""
-        rate, cap = self.c["ключей с адреса в минуту"] / 60, self.c["запас ключей с адреса"]
-        now = time.monotonic()
-        if len(self.ips) > 100000:
-            self.ips.clear()
-        tokens, last = self.ips.get(ip, (cap, now))
-        tokens = min(cap, tokens + (now - last) * rate)
-        if tokens < 1:
-            self.ips[ip] = (tokens, now)
-            return (1 - tokens) / rate
-        self.ips[ip] = (tokens - 1, now)
-        return 0.0
+        return self.take(self.ips, ip, self.c["ключей с адреса в минуту"] / 60, self.c["запас ключей с адреса"])
+
+    def admit_ip(self, ip: str, image: bool) -> float:
+        """Общий лимит всех гостей с адреса: лишние гостевые ключи скорости не дают. 0 — можно, иначе ждать."""
+        if image:
+            return self.take(self.images, ip, self.c["картинок в секунду с адреса"], self.c["запас картинок с адреса"])
+        return self.take(self.pages, ip, self.c["страниц в секунду с адреса"], self.c["запас страниц с адреса"])
 
     def issue(self, method: str, h: dict, ip: str, scheme: str) -> tuple[int, dict, bytes]:
         """POST /.mw-guest из скрипта страницы-проверки: браузер сам шлёт Origin, а по HTTPS (и на localhost) ещё
@@ -148,16 +168,16 @@ class Guests:
             # повтор раньше минуты почти наверняка снова получит отказ: просим ровно минуту
             return 429, retry(60), self.TOO_MANY_KEYS.format(self.c["ключей с адреса в минуту"]).encode()
         age = int(self.c["срок ключа, ч"] * 3600)
-        cookie = (f"{COOKIE}={self.new_key()}; Domain={self.base}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax"
+        cookie = (f"{COOKIE}={self.new_key(ip)}; Domain={self.base}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax"
                   + ("; Secure" if self.secure else ""))
         return 204, {"Set-Cookie": cookie, "Cache-Control": "no-store"}, b""
 
     @staticmethod
-    def slow_page(code: int, wait: float) -> bytes:
+    def slow_page(code: int, wait: float, text: str = "") -> bytes:
         """Ответ гостю в браузере на 429/403: страница сама обновится, когда можно."""
         sec = max(1, int(wait + 0.999))
-        text = ("Гостевой доступ: не чаще 1 страницы в секунду." if code == 429
-                else "Слишком много запросов: гостевой доступ приостановлен.")
+        text = text or ("Гостевой доступ: не чаще 1 страницы в секунду." if code == 429
+                        else "Слишком много запросов: гостевой доступ приостановлен.")
         return (f'<!DOCTYPE html>\n<html lang="ru"><head><meta charset="utf-8"><meta http-equiv="refresh" '
                 f'content="{sec}"><title>Подождите</title></head><body><p>{text} Страница обновится через {sec} с.</p>'
                 "</body></html>\n").encode()
@@ -165,6 +185,12 @@ class Guests:
 
 def wants_html(h: dict) -> bool:
     return "text/html" in h.get("accept", "")
+
+
+def client_ip(h: dict, peer: str) -> str:
+    """Адрес клиента. За nginx (соединение с этой машины) — X-Real-IP: nginx ставит его сам из адреса соединения,
+    затирая присланный клиентом. Без nginx — адрес соединения."""
+    return h.get("x-real-ip", peer) if peer in ("127.0.0.1", "::1") else peer
 
 
 def cookie_key(h: dict) -> str:
@@ -271,9 +297,23 @@ class Gateway:
         self.logs = Path(a.logs or self.root.parent / "gateway-logs")
         self.logs.mkdir(parents=True, exist_ok=True)
         self.limits: dict[str, Limits] = {}
+        self.guest_logs: dict[str, object] = {}
         self.sites = {d[:-len(".example")] for d in os.listdir(self.root) if d.endswith(".example")}
         index = Path(a.index) if a.index else self.root / ".search.sqlite"
         self.search = Search(index, self.origin) if index.exists() else None
+        self.landing = LANDING.read_bytes() if LANDING.exists() else None
+
+    def guest_log(self, ip: str):
+        """Журнал гостей одного адреса: guest-<адрес>.log, строки «гостевой ключ, время, код, байты, адрес»."""
+        f = self.guest_logs.get(ip)
+        if f is None:
+            if len(self.guest_logs) > 2000:
+                for old in self.guest_logs.values():
+                    old.close()
+                self.guest_logs.clear()
+            name = re.sub(r"[^0-9A-Za-z.]", "_", ip) or "unknown"
+            f = self.guest_logs[ip] = (self.logs / f"guest-{name}.log").open("a", buffering=1)
+        return f
 
     # --- адреса ---
 
@@ -301,25 +341,40 @@ class Gateway:
     async def respond(self, method: str, target: str, h: dict, peer: str = "") -> tuple[int, dict, bytes, str]:
         """(код, заголовки, тело, ключ для журнала)."""
         path = urllib.parse.unquote(urllib.parse.urlsplit(target).path)
+        ip = client_ip(h, peer)
         if self.guests and path == GUEST_PATH:
-            # за nginx настоящий адрес клиента — в X-Real-IP; верим ему, только если запрос пришёл с этой машины
-            ip = h.get("x-real-ip", peer) if peer in ("127.0.0.1", "::1") else peer
             return *self.guests.issue(method, h, ip, self.scheme), ""
         auth = h.get("authorization", "")
+        # главная страница: человеку в браузере, без ключа и лимитов; программе с ключом корень — поисковик
+        if self.landing and not auth and target == "/" and method in ("GET", "HEAD") \
+                and self.site_of(h.get("host", "")) == "":
+            return 200, {"Content-Type": TYPES[".html"], "Cache-Control": "no-cache"}, self.landing, ""
         key = auth[7:].strip() if auth[:7].lower() == "bearer " else "" if auth else cookie_key(h)
         guest = False
         if not KEY_OK.fullmatch(key) or key not in self.keys:
-            guest = bool(self.guests) and self.guests.valid(key)
+            # гостевой ключ — только из cookie (не из Authorization) и только с адреса, которому выдан
+            guest = bool(self.guests) and not auth and self.guests.valid(key, ip)
             if not guest:
                 if self.guests and wants_html(h) and method in ("GET", "HEAD"):
                     return 401, {"WWW-Authenticate": 'Bearer realm="miniweb"', "Content-Type": TYPES[".html"],
                                  "Cache-Control": "no-store"}, self.guests.CHALLENGE, ""
                 return 401, {"WWW-Authenticate": 'Bearer realm="miniweb"'}, \
                     "Нужен личный ключ: заголовок Authorization: Bearer <ключ>\n".encode(), ""
+        image = Path(path).suffix.lower() in IMAGES
+        if guest:
+            # сначала общий лимит адреса: сколько гостевых ключей ни набери, с адреса быстрее не станет
+            wait = self.guests.admit_ip(ip, image)
+            if wait:
+                text = "С вашего адреса слишком много гостевых запросов."
+                if wants_html(h):
+                    return 429, {**retry(wait), "Content-Type": TYPES[".html"]}, Guests.slow_page(429, wait, text), key
+                return 429, retry(wait), (text + "\n").encode(), key
         lim = self.limits.get(key)
         if lim is None:
-            lim = self.limits[key] = Limits(self.guest_cfg if guest else self.cfg, self.logs / f"{key}.log")
-        code, wait = lim.admit(image=Path(path).suffix.lower() in IMAGES)
+            # журнал гостя — один на адрес (guest-<адрес>.log, пишет serve), а не файл на каждый гостевой ключ
+            lim = self.limits[key] = Limits(self.guest_cfg, None) if guest else \
+                Limits(self.cfg, self.logs / f"{key}.log")
+        code, wait = lim.admit(image=image)
         if code and guest and wants_html(h):
             return code, {**retry(wait), "Content-Type": TYPES[".html"]}, Guests.slow_page(code, wait), key
         if code == 403:
@@ -337,7 +392,7 @@ class Gateway:
             if site is None or any(p in ("..", ".") or p.startswith(".") or "\0" in p for p in parts):
                 return 404, {}, b"Not Found\n", key
             if site == "":
-                if parts or self.search is None:
+                if parts not in ([], ["search"]) or self.search is None:
                     return 404, {}, b"Not Found\n", key
                 body = await self.search.page(urllib.parse.urlsplit(target).query)
                 return 200, {"Content-Type": TYPES[".html"]}, body, key
@@ -390,9 +445,12 @@ class Gateway:
                 out += [f"Content-Length: {len(body)}", "Connection: " + ("keep-alive" if keep else "close"), "", ""]
                 writer.write("\r\n".join(out).encode("latin-1") + (body if method != "HEAD" else b""))
                 await writer.drain()
+                line = f"{time.time():.2f}\t{code}\t{sent}\t{h.get('host', '')}{target}\n"
                 lim = self.limits.get(key) if key else None
                 if lim and lim.log:
-                    lim.log.write(f"{time.time():.2f}\t{code}\t{sent}\t{h.get('host', '')}{target}\n")
+                    lim.log.write(line)
+                elif key.startswith("g-"):
+                    self.guest_log(client_ip(h, peer)).write(key + "\t" + line)
                 if not keep:
                     return
         except ConnectionError:

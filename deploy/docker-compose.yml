@@ -20,6 +20,7 @@ services:
       - ${WORLD}:/world:ro
       - ../generator/gateway.py:/app/generator/gateway.py:ro
       - ../generator/limits.py:/app/generator/limits.py:ro
+      - ../generator/landing.html:/app/generator/landing.html:ro
       - ../config.toml:/app/config.toml:ro
       - ./keys:/keys:ro
       - ./logs:/logs
