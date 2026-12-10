@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+# Развёртывание мини-веба на сервер одной командой. Повторный запуск безопасен: что уже сделано, пропускается.
+#
+#   deploy/deploy.sh              всё по порядку: check, server, code, world, cert, up, verify
+#   deploy/deploy.sh check        сервер доступен по ключу, отпечаток верный, DNS смотрит на сервер
+#   deploy/deploy.sh server       на сервере: Docker, rsync, certbot, пользователь miniweb, папки, firewall
+#   deploy/deploy.sh code         залить код (deploy/, шлюз, лимиты, config.toml) без ключей и сертификатов
+#   deploy/deploy.sh world        залить мир (rsync, можно прерывать и запускать снова)
+#   deploy/deploy.sh cert         сертификат: CERT=selfsigned (свой центр) или Let's Encrypt wildcard (нужна TXT-запись в DNS)
+#   deploy/deploy.sh up           .env на сервере и docker compose up -d --force-recreate
+#   deploy/deploy.sh verify       проверка снаружи: редирект, 401, поиск, сайт, картинка, гость, задержка
+#   deploy/deploy.sh keys ...     выдать ключи на сервере: keys --count 100 | keys файл-с-именами.txt
+#   deploy/deploy.sh mcp-token    токен сервера ключей (MCP на 127.0.0.1:9100 сервера; с ноутбука: ssh -L 9100:127.0.0.1:9100)
+#   deploy/deploy.sh status       контейнеры, ключи, диск, последние строки журнала
+#   deploy/deploy.sh logs [N]     последние N строк журнала nginx (по умолчанию 50)
+#
+# Настройки — в deploy/server.env (образец server.env.example). SCHEME=http — без HTTPS: шаг cert пропускается. Вход по ключу, пароль нигде не хранится.
+# Список ключей участников живёт на сервере (deploy/keys/keys.tsv) и этим скриптом не перезаписывается.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(dirname "$HERE")
+CONF=${SERVER_ENV:-$HERE/server.env}
+[ -f "$CONF" ] || { echo "нет $CONF: скопируйте server.env.example в server.env и заполните" >&2; exit 1; }
+set -a; . "$CONF"; set +a
+: "${HOST:?в server.env нет HOST}" "${BASE:?в server.env нет BASE}" "${WORLD:?в server.env нет WORLD}"
+SSH_USER=${SSH_USER:-root}
+SSH_KEY=${SSH_KEY:-$HOME/.ssh/miniweb_deploy}
+REMOTE=${REMOTE:-/srv/miniweb}
+SCHEME=${SCHEME:-https}   # http — без HTTPS и сертификата (nginx слушает только 80)
+SMOKE_UID="проверка-деплоя"   # одним словом: ssh склеивает аргументы пробелами
+SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=20)
+
+# DIRECT=1: идти мимо VPN. У VPN на этой машине своя таблица маршрутов для соединений без заданного адреса;
+# соединение, привязанное к адресу основной сети (провайдера), идёт по основной таблице. Настройки системы не меняются.
+BIND=
+case ${DIRECT:-0} in
+  0|"") ;;
+  1) dev=$(ip -4 route show table main default | awk '{print $5; exit}')
+     BIND=$(ip -4 -o addr show dev "$dev" scope global | awk '{sub(/\/.*/, "", $4); print $4; exit}')
+     [ -n "$BIND" ] || { echo "DIRECT=1, но адрес основной сети не найден" >&2; exit 1; } ;;
+  *) BIND=$DIRECT ;;
+esac
+[ -z "$BIND" ] || SSH_OPTS+=(-o "BindAddress=$BIND")
+
+say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+die() { printf '\033[31mошибка:\033[0m %s\n' "$*" >&2; exit 1; }
+ssh_() { ssh "${SSH_OPTS[@]}" "$SSH_USER@$HOST" "$@"; }
+
+# ---------------------------------------------------------------------------------------------- check
+check() {
+  say "check: $SSH_USER@$HOST"
+  [ -f "$SSH_KEY" ] || { ssh-keygen -q -t ed25519 -N "" -C miniweb-deploy -f "$SSH_KEY"; echo "создан ключ $SSH_KEY"; }
+  [ -z "$BIND" ] || echo "идём мимо VPN: соединения привязаны к $BIND"
+  if [ -n "${HOSTKEY_SHA256:-}" ]; then
+    # отпечаток берём из рукопожатия, без входа; сервер вне known_hosts принимаем только после сверки
+    got=$(ssh -v -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -o HostKeyAlgorithms=ssh-ed25519 \
+          -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null ${BIND:+-o BindAddress=$BIND} \
+          -i "$SSH_KEY" "$SSH_USER@$HOST" true 2>&1 | sed -n 's/.*Server host key: ssh-ed25519 //p' | tr -d '\r' | head -1 || true)
+    [ "$got" = "$HOSTKEY_SHA256" ] || die "отпечаток сервера «$got» не совпадает с HOSTKEY_SHA256 ($HOSTKEY_SHA256). Не входим."
+    echo "отпечаток сервера совпал"
+    SSH_OPTS+=(-o StrictHostKeyChecking=accept-new)
+  fi
+  if ! ssh_ true 2>/dev/null; then
+    cat >&2 <<EOF
+по ключу войти не удалось. Поставьте ключ на сервер один раз, вручную, в своём терминале (спросит пароль):
+
+  ssh-copy-id ${BIND:+-o BindAddress=$BIND }-o IdentitiesOnly=yes -o PubkeyAuthentication=no -i $SSH_KEY.pub $SSH_USER@$HOST
+
+и запустите deploy.sh снова.
+EOF
+    exit 1
+  fi
+  echo "вход по ключу работает: $(ssh_ '. /etc/os-release; echo "$PRETTY_NAME, $(nproc) vCPU, $(free -g | awk "/Mem/{print \$2}") ГБ памяти, свободно на диске $(df -h --output=avail / | tail -1)"')"
+  for h in "$BASE" "проверка.$BASE"; do
+    ip=$(getent hosts "$(printf '%s' "$h" | python3 -c 'import sys;print(sys.stdin.read().encode("idna").decode())')" | awk '{print $1; exit}' || true)
+    [ "$ip" = "$HOST" ] && echo "DNS: $h -> $ip" || die "DNS: $h -> ${ip:-нет записи}, ждём $HOST (нужны записи A для $BASE и *.$BASE)"
+  done
+}
+
+# ---------------------------------------------------------------------------------------------- server
+server() {
+  say "server: Docker, rsync, certbot, пользователь, папки"
+  ssh_ bash -s -- "$REMOTE" <<'EOF'
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=600 update -qq
+apt-get -o DPkg::Lock::Timeout=600 install -y -qq docker.io docker-compose-v2 rsync certbot dnsutils curl openssl ca-certificates >/dev/null
+systemctl enable --now docker >/dev/null 2>&1
+id miniweb >/dev/null 2>&1 || useradd --system --create-home --shell /usr/sbin/nologin miniweb
+install -d "$1" "$1/app" "$1/web10k"
+cat > /etc/sysctl.d/90-miniweb.conf <<'CONF'
+net.core.somaxconn = 4096
+net.ipv4.tcp_max_syn_backlog = 8192
+CONF
+sysctl -q --system >/dev/null
+if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
+  ufw allow 22/tcp >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
+  echo "ufw: открыты 22, 80, 443"
+fi
+echo "docker: $(docker --version)"
+echo "compose: $(docker compose version)"
+echo "miniweb: uid $(id -u miniweb), gid $(id -g miniweb)"
+EOF
+}
+
+# ---------------------------------------------------------------------------------------------- code
+code() {
+  say "code: на сервер идёт только то, без чего он не работает -> $REMOTE/app"
+  cd "$ROOT"
+  local st; st=$(mktemp -d)
+  mkdir -p "$st/deploy" "$st/generator"
+  cp deploy/docker-compose.yml deploy/nginx.conf deploy/locations.conf deploy/keys_mcp.py deploy/make_keys.py "deploy/server-$SCHEME.conf" "$st/deploy/"
+  cp generator/gateway.py generator/limits.py "$st/generator/"
+  if [ "$SCHEME" = https ]; then
+    case ${CERT:-letsencrypt} in selfsigned) cp deploy/local_cert.sh "$st/deploy/" ;; *) cp deploy/acme_hook.sh "$st/deploy/" ;; esac
+  fi
+  # из config.toml на сервер идут только разделы сервера (замедлялки и гость): число сайтов, кейсов и прочее про мир там не нужно
+  python3 - config.toml "$st/config.toml" <<'PY'
+import re, sys, tomllib
+KEEP = {'["сервер"]', '["гость"]'}
+out, keep = ["# Замедлялки сервера мини-веба.\n"], False
+for line in open(sys.argv[1], encoding="utf-8"):
+    m = re.match(r"\s*\[.*\]\s*(#.*)?$", line)
+    if m:
+        keep = line.split("#")[0].strip() in KEEP
+    if keep:
+        out.append(line)
+text = "".join(out)
+assert set(tomllib.loads(text)) <= {"сервер", "гость"} and "сервер" in tomllib.loads(text), "в урезанном config.toml должны остаться только разделы сервера"
+open(sys.argv[2], "w", encoding="utf-8").write(text)
+PY
+  rsync -az --delete --no-owner --no-group --chmod=D755,F644 -e "ssh ${SSH_OPTS[*]}" \
+    --exclude '/deploy/certs/' --exclude '/deploy/keys/' --exclude '/deploy/logs/' --exclude '/deploy/.env' \
+    "$st"/ "$SSH_USER@$HOST:$REMOTE/app/"
+  rm -rf "$st"
+  ssh_ bash -s -- "$REMOTE" "$SCHEME" <<'EOF'
+set -e
+cd "$1/app/deploy"
+chmod +x *.sh 2>/dev/null || true
+install -d -o miniweb -g miniweb logs
+install -d keys certs
+# без HTTPS сертификаты и ключи центра на сервере не нужны
+[ "$2" = http ] && find certs -mindepth 1 -delete
+echo "на сервере в app: $(cd .. && find . -type f -not -path './deploy/keys/*' -not -path './deploy/logs/*' | sort | tr '\n' ' ')"
+EOF
+}
+
+# ---------------------------------------------------------------------------------------------- world
+world() {
+  say "world: $WORLD -> $REMOTE/web10k (без служебных index.html и .miniweb из корня мира)"
+  [ -s "$WORLD/.search.sqlite" ] || die "в $WORLD нет .search.sqlite: это не собранный мир (или без индекса поисковика)"
+  n=$(find "$WORLD" -maxdepth 1 -name '*.example' | wc -l)
+  [ "$n" -ge 100 ] || die "в $WORLD только $n папок *.example, это не мир; --delete отменён"
+  rsync -az --partial --delete --delete-excluded --exclude '/index.html' --exclude '/.miniweb' --no-owner --no-group --chmod=D755,F644 --info=progress2,stats1 -e "ssh ${SSH_OPTS[*]}" \
+    "$WORLD"/ "$SSH_USER@$HOST:$REMOTE/web10k/"
+}
+
+# ---------------------------------------------------------------------------------------------- cert
+cert_selfsigned() {
+  say "cert: самоподписанный на $BASE и *.$BASE (свой удостоверяющий центр, local_cert.sh)"
+  ssh_ bash -s -- "$BASE" "$REMOTE" <<'EOF'
+set -e
+cd "$2/app/deploy"
+f=certs/fullchain.pem
+if [ -s "$f" ] && openssl x509 -in "$f" -noout -checkend 1296000 >/dev/null \
+   && openssl x509 -in "$f" -noout -ext subjectAltName | grep -qF "DNS:*.$1" \
+   && openssl x509 -in "$f" -noout -issuer | grep -q 'miniweb local CA'; then
+  echo "сертификат на $1 и *.$1 уже есть и действует больше 15 дней"; exit 0
+fi
+chmod +x local_cert.sh
+./local_cert.sh "$1"
+EOF
+  # клиентам, которые ходят в мини-веб, нужно доверять этому центру: curl --cacert, Python SSL_CERT_FILE
+  mkdir -p "$HERE/certs"
+  scp -q "${SSH_OPTS[@]}" "$SSH_USER@$HOST:$REMOTE/app/deploy/certs/ca.pem" "$HERE/certs/$BASE-ca.pem"
+  echo "центр сертификации для клиентов: deploy/certs/$BASE-ca.pem"
+}
+
+cert() {
+  [ "$SCHEME" = http ] && { say "cert: не нужен, SCHEME=http (без HTTPS)"; return; }
+  [ "${CERT:-letsencrypt}" = selfsigned ] && { cert_selfsigned; return; }
+  say "cert: *.$BASE"
+  if ssh_ bash -s -- "$BASE" "$REMOTE" <<'EOF'
+f=$2/app/deploy/certs/fullchain.pem
+[ -s "$f" ] && openssl x509 -in "$f" -noout -checkend 1296000 >/dev/null \
+  && openssl x509 -in "$f" -noout -ext subjectAltName | grep -qF "DNS:*.$1" \
+  && ! openssl x509 -in "$f" -noout -issuer | grep -q 'miniweb local CA'
+EOF
+  then echo "сертификат на $BASE и *.$BASE уже есть и действует больше 15 дней"; return; fi
+
+  ssh_ bash -s -- "$BASE" "$REMOTE" <<'EOF'
+set -e
+rm -rf /var/lib/miniweb-acme; mkdir -p /var/lib/miniweb-acme
+chmod +x "$2/app/deploy/acme_hook.sh"
+nohup certbot certonly --manual --preferred-challenges dns --manual-auth-hook "$2/app/deploy/acme_hook.sh" \
+  --cert-name miniweb -d "$1" -d "*.$1" --agree-tos --register-unsafely-without-email --non-interactive \
+  >/var/lib/miniweb-acme/certbot.log 2>&1 </dev/null &
+EOF
+  local shown=" " out line v seen t0=$SECONDS
+  while [ $((SECONDS - t0)) -lt 3600 ]; do
+    out=$(ssh_ bash -s -- "$BASE" <<'EOF'
+D=/var/lib/miniweb-acme
+z=$1; ns=
+while [ -z "$ns" ] && [[ $z == *.* ]]; do ns=$(dig +short NS "$z" | head -1); z=${z#*.}; done
+for r in "$D"/req.*; do
+  [ -e "$r" ] || continue
+  v=${r##*/req.}
+  [ -e "$D/ok.$v" ] && continue
+  seen=no
+  dig +short TXT "_acme-challenge.$1" "@${ns%.}" | tr -d '"' | grep -qx "$v" && seen=yes
+  echo "TXT $v $seen"
+done
+if pgrep -f 'certbot certonly' >/dev/null; then echo RUNNING; else echo DONE; fi
+EOF
+    )
+    while read -r line; do
+      case $line in
+        "TXT "*)
+          v=$(echo "$line" | awk '{print $2}'); seen=$(echo "$line" | awk '{print $3}')
+          if [ "$seen" = yes ]; then
+            ssh_ "touch /var/lib/miniweb-acme/ok.$v"; echo "запись $v видна на DNS-серверах домена, продолжаем"
+          elif [[ $shown != *" $v "* ]]; then
+            shown="$shown$v "
+            cat <<EOF
+
+Добавьте в DNS домена TXT-запись (ждём её, до часа):
+    имя:       _acme-challenge.$BASE
+    значение:  $v
+Для $BASE и *.$BASE нужны две записи с одним и тем же именем: когда добавите вторую, первую не удаляйте.
+EOF
+          fi ;;
+        DONE)
+          if ssh_ "test -s /etc/letsencrypt/live/miniweb/fullchain.pem"; then
+            ssh_ bash -s -- "$REMOTE" <<'EOF'
+set -e
+L=/etc/letsencrypt/live/miniweb
+install -d "$1/app/deploy/certs"
+install -m 644 "$L/fullchain.pem" "$1/app/deploy/certs/fullchain.pem"
+install -m 600 "$L/privkey.pem" "$1/app/deploy/certs/privkey.pem"
+EOF
+            echo "сертификат получен и лежит в $REMOTE/app/deploy/certs"
+            ssh_ "openssl x509 -in /etc/letsencrypt/live/miniweb/fullchain.pem -noout -subject -enddate -ext subjectAltName | sed 's/^/    /'"
+            return
+          fi
+          ssh_ "tail -30 /var/lib/miniweb-acme/certbot.log" >&2
+          die "certbot закончил без сертификата" ;;
+      esac
+    done <<< "$out"
+    sleep 6
+  done
+  die "ждали TXT-запись больше часа; certbot остановлен, запустите cert снова"
+}
+
+# ---------------------------------------------------------------------------------------------- up
+up() {
+  say "up: docker compose up"
+  ssh_ bash -s -- "$REMOTE" "$BASE" "$SCHEME" <<'EOF'
+set -euo pipefail
+cd "$1/app/deploy"
+[ -s "$1/web10k/.search.sqlite" ] || { echo "нет индекса поисковика $1/web10k/.search.sqlite: запустите world" >&2; exit 1; }
+if [ "$3" = https ]; then
+  [ -s certs/fullchain.pem ] && [ -s certs/privkey.pem ] || { echo "нет сертификата в $1/app/deploy/certs: запустите cert" >&2; exit 1; }
+  server=./server-https.conf
+else
+  server=./server-http.conf
+fi
+touch keys/keys.tsv
+chown -R miniweb:miniweb keys   # сервер ключей (MCP) пишет в keys.tsv от имени miniweb; шлюз только читает
+tok=$(grep '^KEYS_MCP_TOKEN=.' .env 2>/dev/null || true)
+[ -n "$tok" ] || tok="KEYS_MCP_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+printf 'WORLD=%s/web10k\nBASE=%s\nSCHEME=%s\nNGINX_SERVER=%s\nUID=%s\nGID=%s\n%s\n' "$1" "$2" "$3" "$server" "$(id -u miniweb)" "$(id -g miniweb)" "$tok" > .env
+docker compose --profile mcp up -d --force-recreate 2>&1 | tail -8
+for _ in $(seq 1 30); do
+  n=$(docker compose logs gateway 2>/dev/null | grep -c 'шлюз мини-веба' || true)
+  [ "$n" -ge 8 ] && break
+  sleep 1
+done
+echo "процессов шлюза поднялось: $n из 8; сервер ключей (MCP): $(docker compose --profile mcp ps --status running --services | grep -c keys-mcp) из 1"
+[ "$n" -ge 8 ] || { docker compose logs --tail 30 gateway >&2; exit 1; }
+EOF
+}
+
+# ---------------------------------------------------------------------------------------------- verify
+smoke_key() {
+  ssh_ bash -s -- "$REMOTE" "$SMOKE_UID" <<'EOF'
+cd "$1/app/deploy"
+k=$(awk -F'\t' -v u="$2" '$2==u{print $1; exit}' keys/keys.tsv)
+if [ -z "$k" ]; then
+  printf '%s\n' "$2" > /tmp/smoke-name.txt
+  python3 make_keys.py /tmp/smoke-name.txt >/dev/null 2>&1
+  rm -f /tmp/smoke-name.txt
+  k=$(awk -F'\t' -v u="$2" '$2==u{print $1; exit}' keys/keys.tsv)
+fi
+echo "$k"
+EOF
+}
+
+verify() {
+  say "verify: $SCHEME://$BASE/"
+  local key code body site url img fails=0
+  ok() { printf '  \033[32mok\033[0m   %s\n' "$*"; }
+  bad() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; fails=$((fails + 1)); }
+  expect() { # описание, ожидаемый код, фактический
+    if [ "$2" = "$3" ]; then ok "$1: $3"; else bad "$1: ждали $2, получили $3"; fi
+  }
+  local ca=
+  [ "$SCHEME" = https ] && [ "${CERT:-letsencrypt}" = selfsigned ] && ca=$HERE/certs/$BASE-ca.pem
+  curl_() { curl -s --max-time 40 ${BIND:+--interface "$BIND"} ${ca:+--cacert "$ca"} "$@"; }
+  key=$(smoke_key)
+  [ "$SCHEME" = https ] && expect "http -> https (редирект)" 308 "$(curl_ -o /dev/null -w '%{http_code}' "http://$BASE/")"
+  expect "без ключа" 401 "$(curl_ -o /dev/null -w '%{http_code}' "$SCHEME://$BASE/")"
+  expect "чужой ключ" 401 "$(curl_ -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer 00000000zzzzzzzz' "$SCHEME://$BASE/")"
+  expect "каталог" 200 "$(curl_ -o /tmp/mw-catalog.html -w '%{http_code}' -H "Authorization: Bearer $key" "$SCHEME://$BASE/?q=")"
+  grep -q 'Все сайты' /tmp/mw-catalog.html && ok "в каталоге есть «Все сайты»" || bad "каталог без «Все сайты»"
+  body=$(curl_ -G --data-urlencode 'q=БагоКорп' -H "Authorization: Bearer $key" "$SCHEME://$BASE/")
+  grep -q 'Найдено' <<< "$body" && ok "поиск «БагоКорп»: $(grep -o 'Найдено: [0-9]*' <<< "$body" | head -1)" || bad "поиск «БагоКорп» ничего не нашёл"
+  url=$(grep -o "$SCHEME://[a-z0-9-]*\.$BASE/[^\"' <]*" <<< "$body" | head -1)
+  if [ -n "$url" ]; then
+    expect "страница сайта $url" 200 "$(curl_ -o /tmp/mw-page.html -w '%{http_code}' -H "Authorization: Bearer $key" "$url")"
+    site=$(sed -E 's#(https?://[^/]+)/.*#\1#' <<< "$url")
+    img=$(grep -o 'src="[^"]*\.\(jpg\|png\)"' /tmp/mw-page.html | head -1 | sed 's/^src="//; s/"$//' || true)
+    if [ -z "$img" ]; then   # на первой странице картинок нет: ищем на других страницах выдачи
+      local u
+      for u in $(grep -o "$SCHEME://[a-z0-9-]*\.$BASE/[^\"' <]*" <<< "$body" | awk '!s[$0]++' | sed -n '2,12p'); do
+        curl_ -o /tmp/mw-page2.html -H "Authorization: Bearer $key" "$u"
+        img=$(grep -o 'src="[^"]*\.\(jpg\|png\)"' /tmp/mw-page2.html | head -1 | sed 's/^src="//; s/"$//' || true)
+        [ -z "$img" ] || { site=$(sed -E 's#(https?://[^/]+)/.*#\1#' <<< "$u"); break; }
+      done
+    fi
+    if [ -n "$img" ]; then
+      case $img in /*) img=$site$img ;; esac
+      expect "картинка $img" 200 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$img")"
+    else echo "  --   в первых 12 страницах выдачи нет картинок, картинку не проверяли"; fi
+  else bad "в выдаче нет ссылки на сайт"; fi
+  # гостевой доступ из браузера: страница-проверка, гостевой ключ в cookie, 1 страница в секунду
+  body=$(curl_ -H 'Accept: text/html' "$SCHEME://$BASE/")
+  grep -q 'Проверяем браузер' <<< "$body" && ok "браузеру без ключа — страница-проверка" || bad "браузеру без ключа нет страницы-проверки"
+  expect "гостевой ключ без заголовков браузера" 403 "$(curl_ -o /dev/null -w '%{http_code}' -X POST "$SCHEME://$BASE/.mw-guest")"
+  local guest
+  # как браузер: Origin есть всегда, Sec-Fetch-* — только по HTTPS
+  local sf=(); [ "$SCHEME" = https ] && sf=(-H 'Sec-Fetch-Site: same-origin' -H 'Sec-Fetch-Mode: cors')
+  guest=$(curl_ -D - -o /dev/null -X POST "${sf[@]}" -H "Origin: $SCHEME://$BASE" "$SCHEME://$BASE/.mw-guest" \
+    | grep -io 'mwkey=[^;]*' | cut -d= -f2)
+  if [ -n "$guest" ]; then
+    ok "гостевой ключ выдан браузеру"
+    sleep 1
+    expect "гость: страница" 200 "$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q=")"
+    expect "гость: вторая страница сразу" 429 "$(curl_ -o /dev/null -w '%{http_code}' -b "mwkey=$guest" "$SCHEME://$BASE/?q=")"
+  else bad "гостевой ключ браузеру не выдан"; fi
+  expect "нет такого сайта" 404 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$SCHEME://net-takogo-sajta.$BASE/")"
+  local t; t=$(for _ in $(seq 1 15); do curl_ -o /dev/null -w '%{time_total}\n' -H "Authorization: Bearer $key" "$url"; done | sort -n | awk '{a[NR]=$1} END{printf "p50 %.0f мс, макс %.0f мс", a[int((NR+1)/2)]*1000, a[NR]*1000}')
+  echo "  --   15 запросов подряд к странице: $t (задумано 30–150 мс плюс сеть; 3% медленных)"
+  rm -f /tmp/mw-catalog.html /tmp/mw-page.html /tmp/mw-page2.html
+  # сервер ключей слушает только 127.0.0.1:9100 на самом сервере, поэтому проверяем изнутри
+  local mcp
+  mcp=$(ssh_ bash -s -- "$REMOTE" <<'EOF'
+cd "$1/app/deploy"
+t=$(grep '^KEYS_MCP_TOKEN=' .env | cut -d= -f2-)
+body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:9100/mcp "${H[@]}" -d "$body"
+curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body" | grep -o createKeyIfNotExist | head -1
+EOF
+)
+  expect "сервер ключей (MCP) без токена" 401 "$(sed -n 1p <<< "$mcp")"
+  expect "сервер ключей (MCP): инструмент createKeyIfNotExist" createKeyIfNotExist "$(sed -n 2p <<< "$mcp")"
+  [ "$fails" -eq 0 ] && say "всё в порядке: $SCHEME://$BASE/" || die "проверок не прошло: $fails"
+}
+
+# ---------------------------------------------------------------------------------------------- прочее
+keys() {
+  [ $# -ge 1 ] || die "keys --count N  или  keys файл-с-именами.txt"
+  if [ "$1" != "--count" ] && [ -f "$1" ]; then
+    ssh_ "cd $REMOTE/app/deploy && python3 make_keys.py /dev/stdin" < "$1"
+  else
+    ssh_ "cd $REMOTE/app/deploy && python3 make_keys.py $(printf '%q ' "$@")"
+  fi
+}
+
+status() {
+  ssh_ bash -s -- "$REMOTE" <<'EOF'
+cd "$1/app/deploy"
+docker compose ps
+echo; echo "ключей выдано: $(grep -c . keys/keys.tsv)"
+echo "журналов участников: $(ls logs 2>/dev/null | wc -l)"
+echo; df -h / | tail -1; free -h | sed -n 2p; uptime
+echo; docker compose exec -T nginx tail -n 5 /var/log/miniweb/access.log 2>/dev/null
+EOF
+}
+
+mcp_token() { ssh_ "grep '^KEYS_MCP_TOKEN=' $REMOTE/app/deploy/.env | cut -d= -f2-"; }
+
+logs() { ssh_ "cd $REMOTE/app/deploy && docker compose exec -T nginx tail -n ${1:-50} /var/log/miniweb/access.log"; }
+
+step=${1:-all}; [ $# -gt 0 ] && shift
+case $step in
+  all)    check; server; code; world; cert; up; verify ;;
+  check|server|code|world|cert|up|verify|status) "$step" ;;
+  keys|logs) "$step" "$@" ;;
+  mcp-token) mcp_token ;;
+  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

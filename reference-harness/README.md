@@ -7,8 +7,8 @@
 Вручную:
 
 ```bash
-python3 tools/crawl.py https://miniweb.ru --key КЛЮЧ                     # все страницы, около часа
-python3 tools/crawl.py https://miniweb.ru --key КЛЮЧ --story "БагоКорп"  # для вопросов о людях на фото
+python3 tools/crawl.py http://hahaton.cloudpark.site --key КЛЮЧ                     # все страницы, около часа
+python3 tools/crawl.py http://hahaton.cloudpark.site --key КЛЮЧ --story "БагоКорп"  # для вопросов о людях на фото
 python3 tools/nav.py search "БагоКорп"                                   # поисковик мини-веба
 python3 tools/extract.py
 python3 tools/kb.py solve "В какой город летал владелец машины с номером 8283 CA-7?"

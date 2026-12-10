@@ -11,6 +11,7 @@ reference-harness/data/
 
 # развёртывание: ключи участников, сертификаты, журналы, локальные настройки
 deploy/.env
+deploy/server.env
 deploy/keys/
 deploy/certs/
 deploy/logs/

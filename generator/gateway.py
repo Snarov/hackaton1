@@ -13,6 +13,11 @@
 Каждый запрос — с заголовком `Authorization: Bearer <ключ>`. Ключи — файл ключ<TAB>участник; шлюз
 перечитывает его, когда файл меняется, так что новые ключи работают без перезапуска.
 
+Гостевой доступ (раздел ["гость"] в config.toml): человеку в браузере ключ не нужен. Браузер без ключа получает
+страницу-проверку; её скрипт делает POST /.mw-guest, и шлюз ставит cookie mwkey с гостевым ключом на домен
+мини-веба (все поддомены). Гостевой ключ подписан секретом шлюза и живёт сутки; лимиты у него жёсткие — 1 страница
+в секунду, картинки отдельно. Выдача ключей ограничена на адрес. Ключ ищется сначала в Authorization, потом в cookie.
+
 Шлюз ведёт себя как настоящий интернет: задержка, иногда сбой 503, частые запросы — 429 с Retry-After,
 за напор — блокировка 403 (generator/limits.py, раздел ["сервер"] в config.toml). Лимиты — на ключ.
 
@@ -25,10 +30,13 @@
 
 import argparse
 import asyncio
+import hashlib
+import hmac
 import html
 import multiprocessing
 import os
 import re
+import secrets
 import sqlite3
 import sys
 import threading
@@ -42,9 +50,13 @@ from .limits import Limits
 
 CONFIG = Path(__file__).resolve().parent.parent / "config.toml"
 TYPES = {".html": "text/html; charset=utf-8", ".jpg": "image/jpeg", ".png": "image/png"}
+IMAGES = {".jpg", ".png", ".gif", ".svg", ".webp", ".ico"}
 LINK = re.compile(r'(href|src)="/([a-z0-9-]+)\.example(/[^"]*)?"')
 KEY_OK = re.compile(r"[A-Za-z0-9_-]{8,64}")
-REASON = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
+GUEST_KEY = re.compile(r"g-([0-9a-f]{1,12})-([0-9a-f]{8})-([0-9a-f]{16})")
+GUEST_PATH = "/.mw-guest"
+COOKIE = "mwkey"
+REASON = {200: "OK", 204: "No Content", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
           429: "Too Many Requests", 503: "Service Unavailable"}
 
 
@@ -64,6 +76,103 @@ class Keys:
                 self.keys = {ln.split("\t")[0].strip() for ln in self.path.read_text().splitlines()
                              if ln.strip() and not ln.startswith("#")}
         return key in self.keys
+
+
+class Guests:
+    """Гостевые ключи для людей в браузере: выдача по проверке браузера, подпись секретом, лимит выдачи на адрес."""
+
+    CHALLENGE = (
+        '<!DOCTYPE html>\n<html lang="ru"><head><meta charset="utf-8"><title>Мини-веб</title></head><body>'
+        "<p id=m>Проверяем браузер…</p><noscript><p>Для гостевого доступа нужны JavaScript и cookie. Программам — "
+        "личный ключ в заголовке Authorization: Bearer &lt;ключ&gt;.</p></noscript><script>(async()=>{"
+        "const m=document.getElementById('m'),t=+sessionStorage.mwTry||0;"
+        "if(Date.now()-t<15000){m.textContent='Гостевой ключ не сохранился: разрешите cookie для этого сайта.';return}"
+        "sessionStorage.mwTry=Date.now();"
+        "let r;try{r=await fetch('" + GUEST_PATH + "',{method:'POST',credentials:'same-origin'})}"
+        "catch(e){m.textContent='Сервер не отвечает. Обновите страницу через минуту.';return}"
+        "if(r.ok){location.reload();return}"
+        # отказ: показываем объяснение сервера; на 429 — отсчёт и сама новая попытка через минуту
+        "const s=(await r.text()).trim()||'Гостевой ключ не выдан.';"
+        "if(r.status!=429){m.textContent=s;return}"
+        "let n=Math.max(60,+r.headers.get('Retry-After')||0);"
+        "const tick=()=>{if(n<=0){sessionStorage.removeItem('mwTry');location.reload();return}"
+        "m.textContent=s+' Новая попытка через '+n--+' с.';setTimeout(tick,1000)};tick()"
+        "})()</script></body></html>\n").encode()
+    TOO_MANY_KEYS = ("Гостевой доступ: с вашего адреса за последнюю минуту выдано слишком много гостевых ключей "
+                     "(не больше {} в минуту). Попробуйте через минуту.\n")
+
+    def __init__(self, cfg: dict, secret: bytes, base: str, secure: bool):
+        self.c, self.secret, self.base, self.secure = cfg, secret, base, secure
+        self.ips: dict[str, tuple[float, float]] = {}
+
+    def sign(self, body: str) -> str:
+        return hmac.new(self.secret, body.encode(), hashlib.sha256).hexdigest()[:16]
+
+    def valid(self, key: str) -> bool:
+        m = GUEST_KEY.fullmatch(key)
+        if not m:
+            return False
+        exp, rnd, sig = m.groups()
+        return int(exp, 16) > time.time() and hmac.compare_digest(sig, self.sign(f"{exp}-{rnd}"))
+
+    def new_key(self) -> str:
+        exp = f"{int(time.time() + self.c['срок ключа, ч'] * 3600):x}"
+        rnd = secrets.token_hex(4)
+        return f"g-{exp}-{rnd}-{self.sign(f'{exp}-{rnd}')}"
+
+    def allow(self, ip: str) -> float:
+        """Можно ли выдать ключ на адрес: 0 — да, иначе через сколько секунд."""
+        rate, cap = self.c["ключей с адреса в минуту"] / 60, self.c["запас ключей с адреса"]
+        now = time.monotonic()
+        if len(self.ips) > 100000:
+            self.ips.clear()
+        tokens, last = self.ips.get(ip, (cap, now))
+        tokens = min(cap, tokens + (now - last) * rate)
+        if tokens < 1:
+            self.ips[ip] = (tokens, now)
+            return (1 - tokens) / rate
+        self.ips[ip] = (tokens - 1, now)
+        return 0.0
+
+    def issue(self, method: str, h: dict, ip: str, scheme: str) -> tuple[int, dict, bytes]:
+        """POST /.mw-guest из скрипта страницы-проверки: браузер сам шлёт Origin, а по HTTPS (и на localhost) ещё
+        Sec-Fetch-*. По простому HTTP Sec-Fetch-* браузеры не шлют, поэтому они проверяются, только если пришли."""
+        host = h.get("host", "").split(":")[0].lower().rstrip(".")
+        if method != "POST":
+            return 405, {"Allow": "POST"}, b"Method Not Allowed\n"
+        if (h.get("sec-fetch-site", "same-origin") != "same-origin" or h.get("sec-fetch-mode", "cors") != "cors"
+                or urllib.parse.urlsplit(h.get("origin", "")).hostname != host
+                or not (host == self.base or host.endswith("." + self.base))):
+            return 403, {}, "Гостевой ключ выдаётся только браузеру.\n".encode()
+        if self.allow(ip):
+            # повтор раньше минуты почти наверняка снова получит отказ: просим ровно минуту
+            return 429, retry(60), self.TOO_MANY_KEYS.format(self.c["ключей с адреса в минуту"]).encode()
+        age = int(self.c["срок ключа, ч"] * 3600)
+        cookie = (f"{COOKIE}={self.new_key()}; Domain={self.base}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax"
+                  + ("; Secure" if self.secure else ""))
+        return 204, {"Set-Cookie": cookie, "Cache-Control": "no-store"}, b""
+
+    @staticmethod
+    def slow_page(code: int, wait: float) -> bytes:
+        """Ответ гостю в браузере на 429/403: страница сама обновится, когда можно."""
+        sec = max(1, int(wait + 0.999))
+        text = ("Гостевой доступ: не чаще 1 страницы в секунду." if code == 429
+                else "Слишком много запросов: гостевой доступ приостановлен.")
+        return (f'<!DOCTYPE html>\n<html lang="ru"><head><meta charset="utf-8"><meta http-equiv="refresh" '
+                f'content="{sec}"><title>Подождите</title></head><body><p>{text} Страница обновится через {sec} с.</p>'
+                "</body></html>\n").encode()
+
+
+def wants_html(h: dict) -> bool:
+    return "text/html" in h.get("accept", "")
+
+
+def cookie_key(h: dict) -> str:
+    for part in h.get("cookie", "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == COOKIE:
+            return v.strip()
+    return ""
 
 
 class Search:
@@ -153,6 +262,12 @@ class Gateway:
         self.accel = a.accel
         self.cfg = cfg
         self.keys = Keys(Path(a.keys))
+        self.scheme = a.scheme
+        self.guests = Guests(a.guest_cfg, a.guest_secret, self.base, a.scheme == "https") if a.guest_cfg else None
+        g = a.guest_cfg or {}
+        # лимиты гостя: как у личного ключа, кроме того, что задано в разделе ["гость"]; страницы — своя корзина
+        self.guest_cfg = {**cfg, **g, **(g and {
+            "запросов в секунду": g["страниц в секунду"], "запас запросов": g["запас страниц"]})}
         self.logs = Path(a.logs or self.root.parent / "gateway-logs")
         self.logs.mkdir(parents=True, exist_ok=True)
         self.limits: dict[str, Limits] = {}
@@ -183,17 +298,30 @@ class Gateway:
 
     # --- ответ ---
 
-    async def respond(self, method: str, target: str, h: dict) -> tuple[int, dict, bytes, str]:
+    async def respond(self, method: str, target: str, h: dict, peer: str = "") -> tuple[int, dict, bytes, str]:
         """(код, заголовки, тело, ключ для журнала)."""
+        path = urllib.parse.unquote(urllib.parse.urlsplit(target).path)
+        if self.guests and path == GUEST_PATH:
+            # за nginx настоящий адрес клиента — в X-Real-IP; верим ему, только если запрос пришёл с этой машины
+            ip = h.get("x-real-ip", peer) if peer in ("127.0.0.1", "::1") else peer
+            return *self.guests.issue(method, h, ip, self.scheme), ""
         auth = h.get("authorization", "")
-        key = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        key = auth[7:].strip() if auth[:7].lower() == "bearer " else "" if auth else cookie_key(h)
+        guest = False
         if not KEY_OK.fullmatch(key) or key not in self.keys:
-            return 401, {"WWW-Authenticate": 'Bearer realm="miniweb"'}, \
-                "Нужен личный ключ: заголовок Authorization: Bearer <ключ>\n".encode(), ""
+            guest = bool(self.guests) and self.guests.valid(key)
+            if not guest:
+                if self.guests and wants_html(h) and method in ("GET", "HEAD"):
+                    return 401, {"WWW-Authenticate": 'Bearer realm="miniweb"', "Content-Type": TYPES[".html"],
+                                 "Cache-Control": "no-store"}, self.guests.CHALLENGE, ""
+                return 401, {"WWW-Authenticate": 'Bearer realm="miniweb"'}, \
+                    "Нужен личный ключ: заголовок Authorization: Bearer <ключ>\n".encode(), ""
         lim = self.limits.get(key)
         if lim is None:
-            lim = self.limits[key] = Limits(self.cfg, self.logs / f"{key}.log")
-        code, wait = lim.admit()
+            lim = self.limits[key] = Limits(self.guest_cfg if guest else self.cfg, self.logs / f"{key}.log")
+        code, wait = lim.admit(image=Path(path).suffix.lower() in IMAGES)
+        if code and guest and wants_html(h):
+            return code, {**retry(wait), "Content-Type": TYPES[".html"]}, Guests.slow_page(code, wait), key
         if code == 403:
             return 403, retry(wait), "Доступ ограничен: слишком много запросов. Повторите позже.\n".encode(), key
         if code == 429:
@@ -205,7 +333,6 @@ class Gateway:
             if method not in ("GET", "HEAD"):
                 return 405, {"Allow": "GET, HEAD"}, b"Method Not Allowed\n", key
             site = self.site_of(h.get("host", ""))
-            path = urllib.parse.unquote(urllib.parse.urlsplit(target).path)
             parts = [p for p in path.split("/") if p]
             if site is None or any(p in ("..", ".") or p.startswith(".") or "\0" in p for p in parts):
                 return 404, {}, b"Not Found\n", key
@@ -234,6 +361,7 @@ class Gateway:
             lim.done()
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = (writer.get_extra_info("peername") or ("",))[0]
         try:
             while True:
                 try:
@@ -254,7 +382,7 @@ class Gateway:
                     await reader.readexactly(int(h["content-length"]))
                 conn = h.get("connection", "").lower()
                 keep = conn != "close" if version == "HTTP/1.1" else conn == "keep-alive"
-                code, extra, body, key = await self.respond(method, target, h)
+                code, extra, body, key = await self.respond(method, target, h, peer)
                 out = [f"HTTP/1.1 {code} {REASON.get(code, '')}"]
                 extra.setdefault("Content-Type", "text/plain; charset=utf-8")
                 sent = int(extra.pop("X-Size", len(body)))
@@ -283,7 +411,8 @@ def run_worker(a, cfg: dict, port: int) -> None:
     async def main() -> None:
         srv = await asyncio.start_server(gw.serve, a.host, port, backlog=4096, limit=65536)
         print(f"шлюз мини-веба: {a.host}:{port}, сайтов {len(gw.sites)}, адреса {gw.origin.format('<сайт>')}, "
-              f"поисковик {'есть' if gw.search else 'НЕТ: нет индекса'}", flush=True)
+              f"поисковик {'есть' if gw.search else 'НЕТ: нет индекса'}, "
+              f"гости {'да' if gw.guests else 'нет'}", flush=True)
         async with srv:
             await srv.serve_forever()
 
@@ -307,9 +436,14 @@ def main() -> None:
     ap.add_argument("--logs", help="папка журналов, по умолчанию рядом с мини-вебом")
     ap.add_argument("--index", help="индекс поисковика, по умолчанию МИР/.search.sqlite")
     ap.add_argument("--config", default=str(CONFIG))
+    ap.add_argument("--no-guests", action="store_true", help="без гостевого доступа из браузера")
     a = ap.parse_args()
     with open(a.config, "rb") as f:
-        cfg = tomllib.load(f)["сервер"]
+        full = tomllib.load(f)
+    cfg = full["сервер"]
+    a.guest_cfg = None if a.no_guests else full.get("гость")
+    # секрет подписи гостевых ключей: общий у всех процессов; после перезапуска браузер просто получит новый ключ
+    a.guest_secret = os.environ.get("GUEST_SECRET", "").encode() or secrets.token_bytes(32)
     if a.workers == 1:
         return run_worker(a, cfg, a.port)
     procs = [multiprocessing.Process(target=run_worker, args=(a, cfg, a.port + i), daemon=True)

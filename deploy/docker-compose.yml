@@ -11,8 +11,11 @@ services:
     working_dir: /app
     # --workers должно совпадать с числом серверов в upstream gateway в nginx.conf
     command: >
-      python -m generator.gateway /world --base ${BASE} --host 127.0.0.1 --port 9000 --workers 8
+      python -m generator.gateway /world --base ${BASE} --scheme ${SCHEME:-https} --host 127.0.0.1 --port 9000 --workers 8
       --keys /keys/keys.tsv --accel /_w/ --logs /logs
+    environment:
+      # секрет подписи гостевых ключей; пусто — случайный при каждом запуске (гости тогда получают ключ заново)
+      GUEST_SECRET: ${GUEST_SECRET:-}
     volumes:
       - ${WORLD}:/world:ro
       - ../generator/gateway.py:/app/generator/gateway.py:ro
@@ -34,6 +37,8 @@ services:
     volumes:
       - ${WORLD}:/world:ro
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./locations.conf:/etc/nginx/locations.conf:ro
+      - ${NGINX_SERVER:-./server-https.conf}:/etc/nginx/miniweb-server.conf:ro
       - ./certs:/etc/nginx/certs:ro
       - nginx-logs:/var/log/miniweb
     ulimits:

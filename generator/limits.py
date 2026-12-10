@@ -1,6 +1,8 @@
 """Лимиты одного ключа мини-веба (ОВ-8): запросы в полёте, корзина запросов, полоса картинок, отказы, блокировка.
 
 Параметры — раздел ["сервер"] в config.toml. Общие для шлюза вечера и локальных прогонов.
+У гостевого ключа (раздел ["гость"]) у картинок своя корзина ("картинок в секунду", "запас картинок"):
+страницы ограничены жёстко, а картинки на открытой странице не отбиваются. У личного ключа корзина одна.
 """
 
 import random
@@ -16,6 +18,7 @@ class Limits:
         self.lock = threading.Lock()
         self.flying = 0
         self.tokens = float(cfg["запас запросов"])
+        self.img_tokens = float(cfg.get("запас картинок", 0))
         self.last = time.monotonic()
         self.band_free = 0.0
         self.strikes: deque[float] = deque()
@@ -24,20 +27,28 @@ class Limits:
         self.log = log.open("a", buffering=1) if log else None
         self.rng = random.Random()
 
-    def admit(self) -> tuple[int, float]:
+    def admit(self, image: bool = False) -> tuple[int, float]:
         """Пускать ли запрос: (0, 0) — да; иначе (код, через сколько секунд повторить)."""
         c = self.c
         with self.lock:
             now = time.monotonic()
             if now < self.banned_until:
                 return 403, self.banned_until - now
-            self.tokens = min(c["запас запросов"], self.tokens + (now - self.last) * c["запросов в секунду"])
-            self.last = now
+            dt, self.last = now - self.last, now
+            self.tokens = min(c["запас запросов"], self.tokens + dt * c["запросов в секунду"])
+            split = "картинок в секунду" in c
+            if split:
+                self.img_tokens = min(c["запас картинок"], self.img_tokens + dt * c["картинок в секунду"])
             if self.flying >= c["одновременных запросов"]:
                 return self._strike(now, 1.0)
-            if self.tokens < 1:
-                return self._strike(now, (1 - self.tokens) / c["запросов в секунду"])
-            self.tokens -= 1
+            if image and split:
+                if self.img_tokens < 1:
+                    return self._strike(now, (1 - self.img_tokens) / c["картинок в секунду"])
+                self.img_tokens -= 1
+            else:
+                if self.tokens < 1:
+                    return self._strike(now, (1 - self.tokens) / c["запросов в секунду"])
+                self.tokens -= 1
             self.flying += 1
             return 0, 0.0
 
