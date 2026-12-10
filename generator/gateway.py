@@ -40,6 +40,7 @@ import hmac
 import html
 import multiprocessing
 import os
+import random
 import re
 import secrets
 import sqlite3
@@ -214,6 +215,15 @@ class Search:
         self.path, self.origin = path, origin
         self.local = threading.local()
         self.pool = ThreadPoolExecutor(2)
+        self.catalog_rows: list | None = None
+
+    def catalog(self) -> list:
+        """Все сайты в случайном порядке, одном и том же между запросами и перезапусками: листать каталог можно."""
+        if self.catalog_rows is None:
+            rows = self.db().execute("SELECT slug, title, descr FROM sites ORDER BY slug").fetchall()
+            random.Random(0).shuffle(rows)
+            self.catalog_rows = rows
+        return self.catalog_rows
 
     def db(self) -> sqlite3.Connection:
         c = getattr(self.local, "db", None)
@@ -236,9 +246,9 @@ class Search:
         words = re.findall(r"\w+", q.replace("ё", "е").replace("Ё", "Е").lower())[:self.MAX_WORDS]
         db = self.db()
         if not words:
-            n = db.execute("SELECT count(*) FROM sites").fetchone()[0]
-            rows = db.execute("SELECT slug, title, descr FROM sites ORDER BY slug LIMIT ? OFFSET ?",
-                              (self.PER_CATALOG, (p - 1) * self.PER_CATALOG)).fetchall()
+            catalog = self.catalog()
+            n = len(catalog)
+            rows = catalog[(p - 1) * self.PER_CATALOG:p * self.PER_CATALOG]
             items = [(self.origin.format(s) + "/", t, html.escape(d)) for s, t, d in rows]
             return self.wrap(q, self.results(f"Все сайты: {n}", items, (p - 1) * self.PER_CATALOG,
                                              q, p, n > p * self.PER_CATALOG))
