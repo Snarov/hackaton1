@@ -245,15 +245,123 @@ class Search:
             return self.wrap("", "<p class=n>Поиск по мини-вебу. Пустой запрос — все сайты.</p>")
         words = re.findall(r"\w+", q.replace("ё", "е").replace("Ё", "Е").lower())[:self.MAX_WORDS]
         db = self.db()
-        if not words:
-            catalog = self.catalog()
-            n = len(catalog)
-            rows = catalog[(p - 1) * self.PER_CATALOG:p * self.PER_CATALOG]
-            items = [(self.origin.format(s) + "/", t, html.escape(d)) for s, t, d in rows]
-            return self.wrap(q, self.results(f"Все сайты: {n}", items, (p - 1) * self.PER_CATALOG,
-                                             q, p, n > p * self.PER_CATALOG))
-        match = " ".join(f'"{w}"' for w in words)
+        if words:
+            return self.found(db, q, p, words)
+        catalog = self.catalog()
+        n = len(catalog)
+        rows = catalog[(p - 1) * self.PER_CATALOG:p * self.PER_CATALOG]
+        items = [(self.origin.format(s) + "/", t, html.escape(d)) for s, t, d in rows]
+        return self.wrap(q, self.results(f"Все сайты: {n}", items, (p - 1) * self.PER_CATALOG,
+                                         q, p, n > p * self.PER_CATALOG))
+
+    # --- поиск по близости слов ---
+    # Запрос «примитивного поисковика»: каждое слово запроса раскрывается в группу вариантов —
+    #   само слово; основа слова (отрезано окончание) как префикс: отель -> отел* -> отели, отеля;
+    #   слова словаря индекса на расстоянии правки 1–2 (опечатки): рыболка -> рыбалка;
+    #   синонимы, в том числе русский <-> английский: отель -> гостиниц*, hotel*.
+    # Страница подходит, если в ней есть вариант каждого слова (И); если таких нет — хоть одного (ИЛИ).
+
+    ENDINGS_RU = sorted("""а я о е ы и у ю ь й ая яя ое ее ые ие ый ий ой ей ом ем ам ям ах ях ов ев ью ия ии ию
+        ами ями ого его ому ему ыми ими ией ием иях иями ать ять ить еть ться ет ют ит ат ят ал ала али ило ил ила
+        или ешь ишь ете ите""".split(), key=len, reverse=True)
+    ENDINGS_EN = ("ies", "ing", "ed", "es", "s")
+    SYNONYMS = [s.split() for s in (
+        "отель гостиница хостел hotel hostel", "аэропорт airport", "рейс flight", "самолет airplane plane",
+        "погода weather", "работа вакансия job vacancy", "ресторан кафе restaurant cafe", "завтрак breakfast",
+        "фото фотография снимок photo", "бег пробежка забег run running", "ветеринар ветклиника vet",
+        "школа school", "клуб club", "форум forum", "газета новости news", "контакты contacts",
+        "адрес address", "путешествие поездка travel trip", "билет ticket", "конференция conference",
+        "библиотека library", "город city", "номер room", "телефон phone", "выгрузка дамп база dump",
+        "бронирование бронь booking", "файл file", "трекер tracker", "сотрудник employee staff")]
+
+    TRANSLIT = str.maketrans({a: b for a, b in zip(
+        "абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+        "a b v g d e e zh z i i k l m n o p r s t u f kh ts ch sh shch  y  e iu ia".split(" "))})
+
+    def stem(self, w: str) -> str:
+        if len(w) <= 4 or w.isdigit():
+            return w
+        ends = self.ENDINGS_EN if w.isascii() else self.ENDINGS_RU
+        for e in ends:
+            if w.endswith(e) and len(w) - len(e) >= 4 - (len(w) <= 5):
+                return w[:-len(e)]
+        return w
+
+    def vocab(self, db: sqlite3.Connection) -> dict:
+        """Словарь индекса: слово -> число страниц, и триграммы -> слова (для опечаток). Один раз на поток."""
+        v = getattr(self.local, "vocab", None)
+        if v is None:
+            db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS temp.vocab USING fts5vocab(main, pages, row)")
+            terms = dict(db.execute("SELECT term, doc FROM temp.vocab"))
+            grams: dict[str, list[str]] = {}
+            for t in terms:
+                if len(t) >= 4 and not t.isdigit():
+                    for g in self.trigrams(t):
+                        grams.setdefault(g, []).append(t)
+            v = self.local.vocab = (terms, grams)
+        return v
+
+    @staticmethod
+    def trigrams(w: str) -> set:
+        w = f" {w} "
+        return {w[i:i + 3] for i in range(len(w) - 2)}
+
+    @staticmethod
+    def distance(a: str, b: str, limit: int) -> int:
+        if abs(len(a) - len(b)) > limit:
+            return limit + 1
+        prev = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            cur = [i]
+            for j, cb in enumerate(b, 1):
+                cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+            if min(cur) > limit:
+                return limit + 1
+            prev = cur
+        return prev[-1]
+
+    def typos(self, db: sqlite3.Connection, w: str) -> list[str]:
+        """Слова словаря, похожие на w с точностью до опечатки, самые частые первыми."""
+        if len(w) < 5 or w.isdigit():
+            return []
+        terms, grams = self.vocab(db)
+        limit = 1 if len(w) < 8 else 2
+        mine = self.trigrams(w)
+        seen: dict[str, int] = {}
+        for g in mine:
+            for t in grams.get(g, ()):
+                seen[t] = seen.get(t, 0) + 1
+        near = [t for t, k in seen.items() if t != w and k >= len(mine) // 3
+                and self.distance(w, t, limit) <= limit]
+        return sorted(near, key=lambda t: -terms[t])[:6]
+
+    def variants(self, db: sqlite3.Connection, w: str) -> str:
+        """FTS5-выражение для одного слова запроса: (слово OR основа* OR опечатки OR синонимы*)."""
+        out = {f'"{w}"'}
+        s = self.stem(w)
+        if len(s) >= 3 and not s.isdigit():
+            out.add(f'"{s}"*')
+        for t in self.typos(db, w):
+            out.add(f'"{self.stem(t)}"*' if len(self.stem(t)) >= 4 else f'"{t}"')
+        lat = s.translate(self.TRANSLIT)
+        if lat != s and len(lat) >= 4:          # дубае -> duba* -> Dubai: латинские названия русскими буквами
+            out.add(f'"{lat}"*')
+        for group in self.SYNONYMS:
+            if any(self.stem(x) == s or x == w for x in group):
+                out.update(f'"{self.stem(x)}"*' if len(self.stem(x)) >= 3 else f'"{x}"' for x in group)
+        return "(" + " OR ".join(sorted(out)) + ")"
+
+    def found(self, db: sqlite3.Connection, q: str, p: int, words: list[str]) -> bytes:
+        long = [w for w in dict.fromkeys(words) if len(w) > 2 or w.isdigit()]
+        groups = [self.variants(db, w) for w in (long or dict.fromkeys(words))]   # предлоги и союзы не ищем
+        note = ""
+        match = " AND ".join(groups)
         n = db.execute("SELECT count(*) FROM pages WHERE pages MATCH ?", (match,)).fetchone()[0]
+        if n == 0 and len(groups) > 1:
+            match = " OR ".join(groups)
+            n = db.execute("SELECT count(*) FROM pages WHERE pages MATCH ?", (match,)).fetchone()[0]
+            if n:
+                note = "<p class=n>Страниц со всеми словами нет. Показаны страницы, где есть часть слов.</p>"
         rows = db.execute(
             "SELECT site, path, title, site_title, snippet(pages, 4, char(2), char(3), '…', 24) FROM pages "
             "WHERE pages MATCH ? ORDER BY bm25(pages, 0, 0, 8.0, 4.0, 1.0) LIMIT ? OFFSET ?",
@@ -263,7 +371,7 @@ class Search:
             head = title if title == site_title or not site_title else f"{title} — {site_title}"
             snip = html.escape(snip).replace("\x02", "<b>").replace("\x03", "</b>")
             items.append((self.origin.format(site[:-len(".example")]) + path, head, snip))
-        return self.wrap(q, self.results(f"Найдено: {n}", items, (p - 1) * self.PER_PAGE, q, p, n > p * self.PER_PAGE))
+        return self.wrap(q, note + self.results(f"Найдено: {n}", items, (p - 1) * self.PER_PAGE, q, p, n > p * self.PER_PAGE))
 
     def results(self, total: str, items: list, start: int, q: str, p: int, more: bool) -> str:
         out = [f"<p class=n>{total}</p>", f'<ol start="{start + 1}">']

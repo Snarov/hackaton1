@@ -316,7 +316,13 @@ verify() {
   expect "каталог" 200 "$(curl_ -o /tmp/mw-catalog.html -w '%{http_code}' -H "Authorization: Bearer $key" "$SCHEME://$BASE/?q=")"
   grep -q 'Все сайты' /tmp/mw-catalog.html && ok "в каталоге есть «Все сайты»" || bad "каталог без «Все сайты»"
   body=$(curl_ -G --data-urlencode 'q=БагоКорп' -H "Authorization: Bearer $key" "$SCHEME://$BASE/")
-  grep -q 'Найдено' <<< "$body" && ok "поиск «БагоКорп»: $(grep -o 'Найдено: [0-9]*' <<< "$body" | head -1)" || bad "поиск «БагоКорп» ничего не нашёл"
+  grep -q 'Найдено: [1-9]' <<< "$body" && ok "поиск «БагоКорп»: $(grep -o 'Найдено: [0-9]*' <<< "$body" | head -1)" || bad "поиск «БагоКорп» ничего не нашёл"
+  local q2 b2
+  for q2 in отель рыболка; do   # по близости: в мире «отели» и «Hotel», «рыбалка» — опечатка
+    b2=$(curl_ -G --data-urlencode "q=$q2" -H "Authorization: Bearer $key" "$SCHEME://$BASE/")
+    grep -q 'Найдено: [1-9]' <<< "$b2" && ok "поиск «$q2» (по близости): $(grep -o 'Найдено: [0-9]*' <<< "$b2" | head -1)" \
+      || bad "поиск «$q2» ничего не нашёл: поиск по близости не работает"
+  done
   url=$(grep -o "$SCHEME://[a-z0-9-]*\.$BASE/[^\"' <]*" <<< "$body" | head -1)
   if [ -n "$url" ]; then
     expect "страница сайта $url" 200 "$(curl_ -o /tmp/mw-page.html -w '%{http_code}' -H "Authorization: Bearer $key" "$url")"
