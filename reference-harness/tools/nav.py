@@ -1,6 +1,8 @@
 """Навигатор по большим сайтам мини-веба: идёт прямо к нужному, не скачивая всё.
 
-  python3 tools/nav.py sites АДРЕС [ОРГАНИЗАЦИЯ]   главные страницы всех сайтов -> data/sites.tsv и сводка
+  python3 tools/nav.py sites АДРЕС КЛЮЧ [ОРГ]     каталог поисковика и главные страницы всех сайтов -> data/sites.tsv
+  python3 tools/nav.py search "слова" [N]          поисковик мини-веба: первые N результатов (по умолчанию 50)
+  python3 tools/nav.py url ПУТЬ ...                полные адреса страниц — для ответа
   python3 tools/nav.py site САЙТ                   небольшой сайт целиком: текст каждой страницы и картинки
   python3 tools/nav.py page ПУТЬ                   одна страница: заголовок, текст, ссылки, картинки
   python3 tools/nav.py day ДАТА [ДАТА2]            архивы по дням всех соцсетей и трекеров за даты:
@@ -11,7 +13,9 @@
   python3 tools/nav.py flight "TV 239" 2026-05-21  строка рейса на табло всех аэропортов в этот день
   python3 tools/nav.py mask "R***** C*******"      спортсмены трекеров и люди соцсетей под маску, со страницами
 
-ПУТЬ — как в адресе: /сайт/путь/ или сайт/путь. Страницы и картинки ложатся в data/mirror и
+АДРЕС — поисковик мини-веба, корневой домен (https://miniweb.ru); у каждого сайта свой домен.
+ПУТЬ — /сайт/путь/, полный адрес https://сайт/путь/ или адрес с картинки вида сайт.example/путь.
+Страницы и картинки ложатся в data/mirror и
 повторно не качаются. Картинки здесь не качаются: kb.py get и kb.py sheet докачивают их по спискам.
 """
 
@@ -23,7 +27,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import BASE_FILE, DATA, WORKERS, get  # noqa: E402
+from common import BASE_FILE, DATA, WORKERS, canon, get, search_all, url_of  # noqa: E402
 
 TAG = re.compile(r"<[^>]+>")
 A = re.compile(r'<a href="(/[^"#?]*/)">(.*?)</a>', re.S)
@@ -31,11 +35,7 @@ IMG = re.compile(r'<img src="([^"]+)"(?: width="(\d+)" height="(\d+)")?')
 
 
 def norm(path: str) -> str:
-    path = path.strip()
-    if path.startswith("http"):
-        path = "/" + path.split("://", 1)[1].split("/", 1)[1]
-    if not path.startswith("/"):
-        path = "/" + path
+    path = canon(path)
     return path if path.endswith("/") else path + "/"
 
 
@@ -61,7 +61,7 @@ def parse(doc: str) -> dict:
 def sites_of(kind: str) -> list[str]:
     f = DATA / "sites.tsv"
     if not f.exists():
-        sys.exit("сначала: python3 tools/nav.py sites АДРЕС")
+        sys.exit("сначала: python3 tools/nav.py sites АДРЕС КЛЮЧ")
     return [ln.split("\t")[0] for ln in f.read_text().splitlines()[1:] if ln.split("\t")[2] == kind]
 
 
@@ -76,9 +76,10 @@ def show(path: str, p: dict, links: bool = True) -> None:
             print("    ссылка", href, t)
 
 
-def cmd_sites(start: str, org: str | None) -> None:
+def cmd_sites(start: str, key_: str, org: str | None) -> None:
     import subprocess
-    subprocess.run([sys.executable, str(Path(__file__).parent / "crawl.py"), start, "--roots"], check=True)
+    subprocess.run([sys.executable, str(Path(__file__).parent / "crawl.py"), start, "--key", key_, "--roots"],
+                   check=True)
     rows = [ln.split("\t") for ln in (DATA / "sites.tsv").read_text().splitlines()[1:]]
     by = {}
     for site, title, kind, _ in rows:
@@ -93,7 +94,7 @@ def cmd_sites(start: str, org: str | None) -> None:
 
 
 def cmd_site(site: str) -> None:
-    site = site.strip("/").split("/")[0]
+    site = norm(site).split("/")[1]
     seen, todo = set(), [f"/{site}/"]
     while todo:
         docs = fetch_many(todo)
@@ -171,13 +172,20 @@ def cmd_profile(path: str) -> None:
 
 
 def cmd_forum(code: str) -> None:
-    for site in sites_of("форум со сливами"):
-        sections = [h for h, t in parse(fetch(f"/{site}/razdely/"))["links"] if "/razdel/" in h]
-        for sec in sections:
-            for href, title in walk_list(sec):
-                if code.lower() in title.lower():
-                    q = parse(fetch(href))
-                    print(f"{href}\t{title}\t" + " ".join(s for s, _ in q["imgs"]))
+    forums = set(sites_of("форум со сливами"))
+    for href, title, _ in search_all(code, 500):
+        if href.split("/")[1] in forums and code.lower() in title.lower():
+            q = parse(fetch(href))
+            print(f"{href}\t{q['h1']}\t" + " ".join(s for s, _ in q["imgs"]))
+
+
+def cmd_search(query: str, n: int) -> None:
+    for href, title, snippet in search_all(query, n):
+        print(f"{href}\t{title}\t{snippet[:160]}")
+
+
+def cmd_url(paths: list[str]) -> None:
+    print(" ".join(url_of(norm(p)) for p in paths))
 
 
 def cmd_flight(flight: str, day: str) -> None:
@@ -208,11 +216,12 @@ def main() -> None:
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "sites":
         DATA.mkdir(exist_ok=True)
-        cmd_sites(args[0], args[1] if len(args) > 1 else None)
+        cmd_sites(args[0], args[1], args[2] if len(args) > 2 else None)
         return
     if not BASE_FILE.exists():
-        sys.exit("сначала: python3 tools/nav.py sites АДРЕС")
-    {"site": lambda: cmd_site(args[0]), "page": lambda: cmd_page(args[0]),
+        sys.exit("сначала: python3 tools/nav.py sites АДРЕС КЛЮЧ")
+    {"search": lambda: cmd_search(args[0], int(args[1]) if len(args) > 1 else 50),
+     "url": lambda: cmd_url(args), "site": lambda: cmd_site(args[0]), "page": lambda: cmd_page(args[0]),
      "day": lambda: cmd_day(args[0], args[1] if len(args) > 1 else None), "profile": lambda: cmd_profile(args[0]),
      "forum": lambda: cmd_forum(args[0]), "flight": lambda: cmd_flight(args[0], args[1]),
      "mask": lambda: cmd_mask(args[0])}[cmd]()

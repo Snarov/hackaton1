@@ -1,12 +1,16 @@
-"""Скачать страницы мини-веба: python tools/crawl.py АДРЕС [--roots | --story "Организация" | --site САЙТ ...]
+"""Скачать страницы мини-веба: python tools/crawl.py АДРЕС --key КЛЮЧ [--roots | --story "Организация" | --site САЙТ ...]
+
+АДРЕС — поисковик мини-веба (корневой домен, например https://miniweb.ru). У каждого сайта свой домен,
+друг на друга сайты не ссылаются: список всех сайтов берётся из каталога поисковика (пустой запрос).
+Ключ уходит в каждом запросе заголовком Authorization: Bearer; он запоминается в data/key.txt.
 
 Сервер мини-веба ведёт себя как настоящий интернет: отвечает с задержкой, иногда сбоит (503),
 ограничивает частоту запросов (429) и за напор блокирует (403). Поэтому качаются только
 страницы, и вежливо: не больше 12 запросов сразу, при отказе ждём, сколько просит сервер.
 Картинки качаются по требованию: kb.py sheet и kb.py get докачивают только нужные.
 
-  без ключей   — все страницы всех сайтов: около 20 минут;
-  --roots      — только главные страницы сайтов (около 2 минут) и список сайтов data/sites.tsv;
+  без флагов   — все страницы всех сайтов: около часа;
+  --roots      — каталог и главные страницы сайтов (около 4 минут), список сайтов data/sites.tsv;
   --site S     — все страницы сайта S, ключ можно повторять;
   --story ORG  — для вопросов о людях на фото: главные страницы, затем целиком сайт ORG,
                  соцсети, трекеры тренировок, форумы со сливами, отели и аэропорты (около 5 минут).
@@ -24,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import BASE_FILE, DATA, WORKERS, get, key  # noqa: E402
+from common import BASE_FILE, DATA, KEY_FILE, WORKERS, canon, get, key, search_all  # noqa: E402
 
 LINK = re.compile(r'href="(/[^"#?]*/)"')
 ANCHOR = re.compile(r'<a href="(/[^"#?]*/)">(.*?)</a>', re.S)
@@ -91,25 +95,34 @@ def site_list(base: str) -> list[dict]:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("start", help="адрес любой страницы мини-веба")
+    ap.add_argument("start", help="адрес поисковика мини-веба, например https://miniweb.ru")
+    ap.add_argument("--key", help="личный ключ, запоминается в data/key.txt")
     ap.add_argument("--roots", action="store_true")
     ap.add_argument("--site", action="append", default=[])
     ap.add_argument("--story")
     a = ap.parse_args()
-    u = urllib.parse.urlsplit(a.start)
-    base = f"{u.scheme}://{u.netloc}"
+    u = urllib.parse.urlsplit(a.start if "://" in a.start else "https://" + a.start)
     DATA.mkdir(exist_ok=True)
-    BASE_FILE.write_text(base + "\n")
-    start = [u.path or "/"]
+    BASE_FILE.write_text(f"{u.scheme}://{u.netloc}\n")
+    if a.key:
+        KEY_FILE.write_text(a.key.strip() + "\n")
+    if not KEY_FILE.exists():
+        sys.exit("нужен личный ключ: --key КЛЮЧ")
+    base = None
 
+    roots = []
+    if not a.site or a.roots or a.story:
+        t0 = time.time()
+        roots = [p for p, _, _ in search_all("")]
+        print(f"сайтов в каталоге поисковика: {len(roots)}, {time.time() - t0:.0f} с", file=sys.stderr)
     if not (a.roots or a.story or a.site):
-        n = crawl(base, start, lambda p: True)
+        n = crawl(base, roots, lambda p: True)
         print(f"Готово: страниц {n}. Картинки — по требованию: kb.py sheet, kb.py get.")
         return
 
-    sites = set(a.site)
+    sites = {canon(s + "/").split("/")[1] for s in a.site}
     if a.roots or a.story:
-        n = crawl(base, [root_of(start[0])], lambda p: p == root_of(p) and p.count("/") == 2)
+        n = crawl(base, roots, lambda p: False)
         rows = site_list(base)
         with open(DATA / "sites.tsv", "w") as f:
             f.write("site\ttitle\tkind\tpages_linked_from_root\n")

@@ -2,6 +2,7 @@
 
 import random
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -16,39 +17,125 @@ MIRROR = DATA / "mirror"
 FACTS = DATA / "facts.tsv"
 IMAGES = DATA / "images.tsv"
 IMAGE_FACTS = DATA / "image_facts.tsv"
-BASE_FILE = DATA / "base.txt"     # адрес мини-веба: его записывает crawl.py
+BASE_FILE = DATA / "base.txt"     # адрес поисковика мини-веба, например https://miniweb.ru — пишет crawl.py
+KEY_FILE = DATA / "key.txt"       # личный ключ участника — пишет crawl.py
+CA_FILE = DATA / "ca.pem"         # свой удостоверяющий центр — только для локальной обкатки
 WORKERS = 12                      # запросов сразу: сервер пускает не больше 16
+
+# Внутри харнесса адрес страницы — «/сайт/путь/», где сайт — имя хоста: /bagokorp.miniweb.ru/novosti/1/.
+# Так страницы лежат в зеркале и так их понимают все инструменты. На картинках адреса бывают вида
+# «dropbin.example/f/…»: сайт x.example живёт на x.<домен мини-веба>, canon() переводит сам.
+HREF = re.compile(r'(href|src)="(https?://[^/"]+)?(/[^"]*)"')
+
+
+def base() -> tuple[str, str]:
+    """(схема, домен мини-веба) из data/base.txt."""
+    u = urllib.parse.urlsplit(BASE_FILE.read_text().strip())
+    return u.scheme or "https", u.netloc
+
+
+def canon(path: str) -> str:
+    """Адрес в виде /сайт/путь: из полного адреса, из «сайт.example/путь» с картинки, из /сайт/путь."""
+    path = path.strip()
+    if "://" in path:
+        path = path.split("://", 1)[1]
+    path = "/" + path.lstrip("/")
+    host, _, rest = path[1:].partition("/")
+    if host.endswith(".example"):
+        host = host[:-len(".example")] + "." + base()[1]
+    return f"/{host}/{rest}"
+
+
+def url_of(path: str) -> str:
+    host, _, rest = canon(path)[1:].partition("/")
+    return f"{base()[0]}://{host}/{urllib.parse.quote(rest)}"
+
+
+def normalize(doc: str, host: str) -> str:
+    """Ссылки страницы — в вид /сайт/путь: и полные адреса, и /путь своего сайта."""
+    def sub(m: re.Match) -> str:
+        h = m.group(2).split("://", 1)[1] if m.group(2) else host
+        return f'{m.group(1)}="/{h}{m.group(3)}"'
+    return HREF.sub(sub, doc)
 
 
 def local(path: str) -> Path:
     """Где в зеркале лежит страница или картинка с этим адресом."""
+    path = canon(path)
     p = MIRROR / urllib.parse.unquote(path).lstrip("/")
     return p / "index.html" if path.endswith("/") else p
 
 
-def get(path: str, base: str | None = None, tries: int = 40) -> bytes | None:
-    """Скачать в зеркало, вежливо: при 429, 503 и 403 ждать, сколько просит сервер (Retry-After), и повторять."""
+_ctx = None
+
+
+def fetch_url(url: str, tries: int = 40) -> bytes | None:
+    """Вежливо: при 429, 503 и 403 ждать, сколько просит сервер (Retry-After), и повторять."""
+    global _ctx
+    if _ctx is None:
+        _ctx = ssl.create_default_context(cafile=str(CA_FILE) if CA_FILE.exists() else None)
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {KEY_FILE.read_text().strip()}",
+                                               "User-Agent": "reference-harness"})
+    for i in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=120, context=_ctx) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (404, 401):
+                if e.code == 401:
+                    print("сервер не принял ключ: проверь data/key.txt", file=sys.stderr)
+                return None
+            time.sleep(min(float(e.headers.get("Retry-After") or 1), 300) + random.uniform(0, 0.5))
+        except (urllib.error.URLError, OSError) as e:
+            if i == 0:
+                print("сеть:", url, getattr(e, "reason", e), file=sys.stderr)
+            time.sleep(min(2 ** i, 20))
+    print("не скачалось:", url, file=sys.stderr)
+    return None
+
+
+def get(path: str, base_unused: str | None = None, tries: int = 40) -> bytes | None:
+    """Скачать страницу или картинку в зеркало (повторно не качается)."""
+    path = canon(path)
     target = local(path)
     if target.exists():
         return target.read_bytes()
-    url = (base or BASE_FILE.read_text().strip()) + urllib.parse.quote(path)
-    for i in range(tries):
-        try:
-            with urllib.request.urlopen(url, timeout=120) as r:
-                data = r.read()
-            break
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                return None
-            time.sleep(min(float(e.headers.get("Retry-After") or 1), 300) + random.uniform(0, 0.5))
-        except (urllib.error.URLError, OSError):
-            time.sleep(min(2 ** i, 20))
-    else:
-        print("не скачалось:", path, file=sys.stderr)
+    data = fetch_url(url_of(path), tries)
+    if data is None:
         return None
+    if path.endswith("/"):
+        data = normalize(data.decode("utf-8", "replace"), path.split("/")[1]).encode()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)
     return data
+
+
+RESULT = re.compile(r'<li><a href="([^"]+)">(.*?)</a><br><span class=u>[^<]*</span><br>(.*?)</li>', re.S)
+
+
+def search(query: str, page: int = 1) -> tuple[list[tuple[str, str, str]], bool]:
+    """Поисковик мини-веба: ([(/сайт/путь, заголовок, отрывок)], есть ли ещё). Пустой запрос — каталог сайтов."""
+    scheme, domain = base()
+    doc = fetch_url(f"{scheme}://{domain}/?" + urllib.parse.urlencode({"q": query, "p": page}))
+    if doc is None:
+        return [], False
+    doc = doc.decode("utf-8", "replace")
+    tag = re.compile(r"<[^>]+>")
+    import html as _html
+    items = [(canon(u), _html.unescape(tag.sub("", t)), _html.unescape(tag.sub("", s)))
+             for u, t, s in RESULT.findall(doc)]
+    return items, ">Дальше</a>" in doc
+
+
+def search_all(query: str, limit: int = 10000) -> list[tuple[str, str, str]]:
+    out, page = [], 1
+    while len(out) < limit:
+        items, more = search(query, page)
+        out += items
+        if not more:
+            break
+        page += 1
+    return out[:limit]
 
 
 def fetch_all(paths) -> None:

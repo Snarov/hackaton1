@@ -5,3 +5,12 @@ __pycache__/
 reference-harness/data/
 .claude/settings.local.json
 *.pyc
+
+# решение кейса с ответом — только у организаторов, как и ключ
+для-организаторов/решение.md
+
+# развёртывание: ключи участников, сертификаты, журналы, локальные настройки
+deploy/.env
+deploy/keys/
+deploy/certs/
+deploy/logs/

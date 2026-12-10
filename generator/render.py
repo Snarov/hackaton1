@@ -79,9 +79,6 @@ class Renderer:
         for site, path in sorted(world.pages):
             self.site_pages[site].append(path)
         self.images = 0
-        ring = sorted(world.sites)
-        random.Random(seed).shuffle(ring)
-        self.next_site = {s: ring[(i + 1) % len(ring)] for i, s in enumerate(ring)}
         self.story = StoryPages(self)
         # фото людей рисуются после страниц, параллельно: (путь файла, задание)
         self.jobs: list[tuple[Path, tuple]] = []
@@ -387,11 +384,7 @@ class Renderer:
                             for p in self.site_pages[site] if p != "/" and kind not in BIG_SITES)
             if links:
                 body.append(f"<h2>{L['pages']}</h2><ul>{links}</ul>")
-            others = [self.next_site[site]] + self.rng.sample(sorted(self.w.sites), min(3, len(self.w.sites)))
-            others = list(dict.fromkeys(others))
-            body.append(f"<h2>{L['links']}</h2><ul>" + "".join(
-                f'<li><a href="{href(o, "/")}">{html.escape(self.w.titles.get(o, o))}</a></li>'
-                for o in others if o != site) + "</ul>")
+            # Сайты друг на друга не ссылаются, как в настоящем вебе: их находят поисковиком (generator/search_index.py).
         else:
             title, body = self.blocks(site, path, kind, lang, self.on_page[(site, path)])
         doc = f"""<!DOCTYPE html>
@@ -443,6 +436,8 @@ def render(world: World, out: Path, seed: int) -> dict[str, int]:
     with Pool(os.cpu_count()) as pool:
         for _ in pool.imap_unordered(_run_job, r.jobs, chunksize=8):
             pass
+    from .search_index import build as build_index     # поисковик мини-веба: индекс по готовым страницам
+    build_index(out)
     return {"сайтов": len(world.sites), "страниц": len(world.pages), "картинок": r.images, "фото людей": len(r.jobs)}
 
 
