@@ -116,9 +116,18 @@ python3 -m generator.gateway МИР --base miniweb.localhost --scheme http --por
 
 ## Сервер ключей (MCP)
 
-`deploy/keys_mcp.py` — MCP-сервер с одним инструментом `createKeyIfNotExist(uid)`. Им ключи выдаёт агент организатора или бот регистрации:
+`deploy/keys_mcp.py` — MCP-сервер с двумя инструментами: `createKeyIfNotExist(uid)` и `submitTask(uid, repo)`. Им пользуется агент организатора; участникам те же две функции даёт телеграм-бот (ниже).
+
+`createKeyIfNotExist(uid)` выдаёт ключ:
 - у участника `uid` ключа нет — создаёт ключ и возвращает его: `{"uid": …, "key": …, "existing": false}`;
 - ключ уже есть — новый не создаёт и возвращает существующий: `{"uid": …, "key": …, "existing": true}`. Так участник, потерявший ключ, получает его снова.
+
+`submitTask(uid, repo)` сдаёт задание — ссылку на репозиторий GitHub:
+- только участнику, у которого уже есть ключ; иначе ошибка, ничего не пишется;
+- сдавать можно сколько угодно раз: новая сдача заменяет прежнюю, ответ — `{"uid", "repo", "submittedAt", "replaced", "previous"}`;
+- ссылка приводится к `https://github.com/<владелец>/<репозиторий>`; ссылка на ветку, файл, не GitHub — ошибка.
+
+Сдачи лежат в `keys/submissions.tsv` рядом с ключами: участник, репозиторий, время (UTC), контакт (из бота). Посмотреть: `python3 deploy/submissions.py`, на сервере — `deploy/deploy.sh submissions`.
 
 `uid` — имя участника или команды, до 128 символов, без табуляций и переводов строк. Ключи пишутся в тот же `keys/keys.tsv`, что и у `make_keys.py`, под блокировкой файла, так что оба можно запускать одновременно. Шлюз подхватывает новый ключ сам, через несколько секунд. Зависимостей нет, только Python 3.11+.
 
@@ -139,6 +148,15 @@ ssh -N -L 9100:127.0.0.1:9100 user@server
 claude mcp add --transport http miniweb-keys http://127.0.0.1:9100/mcp --header "Authorization: Bearer <токен>"
 ```
 Без токена сервер отвечает 401, запросы с чужого `Origin` — 403.
+
+## Телеграм-бот
+
+`deploy/telegram_bot.py` — те же две функции для участников: кнопки «Получить ключ» (`/key`), «Сдать задание» (`/submit <ссылка>` или просто ссылка сообщением) и «Что сдано» (`/status`). Участник в боте — его аккаунт Телеграма, `uid` = `tg:<id>`: чужой ключ по имени не получить, ключ одного аккаунта всегда тот же. В группах бот молчит. Пишет в те же `keys.tsv` и `submissions.tsv` под той же блокировкой, что и сервер ключей.
+
+1. Создать бота у @BotFather, токен — в `TELEGRAM_BOT_TOKEN` (`deploy/server.env` для `deploy.sh`, или `deploy/.env` вручную).
+2. `docker compose --profile bot up -d` (`deploy.sh up` делает это сам, если токен есть).
+
+Бот сам опрашивает Telegram (long polling), входящих портов не нужно; нужен выход на `api.telegram.org` (или свой сервер Bot API в `TELEGRAM_API`). Без Docker: `TELEGRAM_BOT_TOKEN=… python3 deploy/telegram_bot.py --site http://<BASE>/`.
 
 ## Нагрузочный тест
 

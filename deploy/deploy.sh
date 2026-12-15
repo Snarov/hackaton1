@@ -11,10 +11,12 @@
 #   deploy/deploy.sh verify       проверка снаружи: редирект, 401, поиск, сайт, картинка, гость, задержка
 #   deploy/deploy.sh keys ...     выдать ключи на сервере: keys --count 100 | keys файл-с-именами.txt
 #   deploy/deploy.sh mcp-token    токен сервера ключей (MCP на 127.0.0.1:9100 сервера; с ноутбука: ssh -L 9100:127.0.0.1:9100)
+#   deploy/deploy.sh submissions  сдачи заданий: участник, репозиторий, время (MCP submitTask и телеграм-бот)
 #   deploy/deploy.sh status       контейнеры, ключи, диск, последние строки журнала
 #   deploy/deploy.sh logs [N]     последние N строк журнала nginx (по умолчанию 50)
 #
 # Настройки — в deploy/server.env (образец server.env.example). SCHEME=http — без HTTPS: шаг cert пропускается. Вход по ключу, пароль нигде не хранится.
+# TELEGRAM_BOT_TOKEN в server.env — телеграм-бот участников: up переносит токен в .env сервера и запускает бота.
 # Список ключей участников живёт на сервере (deploy/keys/keys.tsv) и этим скриптом не перезаписывается.
 set -euo pipefail
 
@@ -110,7 +112,8 @@ code() {
   cd "$ROOT"
   local st; st=$(mktemp -d)
   mkdir -p "$st/deploy" "$st/generator"
-  cp deploy/docker-compose.yml deploy/nginx.conf deploy/locations.conf deploy/keys_mcp.py deploy/make_keys.py "deploy/server-$SCHEME.conf" "$st/deploy/"
+  cp deploy/docker-compose.yml deploy/nginx.conf deploy/locations.conf deploy/keys_mcp.py deploy/make_keys.py \
+     deploy/submissions.py deploy/telegram_bot.py "deploy/server-$SCHEME.conf" "$st/deploy/"
   cp generator/gateway.py generator/limits.py generator/landing.html "$st/generator/"
   if [ "$SCHEME" = https ]; then
     case ${CERT:-letsencrypt} in selfsigned) cp deploy/local_cert.sh "$st/deploy/" ;; *) cp deploy/acme_hook.sh "$st/deploy/" ;; esac
@@ -255,8 +258,13 @@ EOF
 # ---------------------------------------------------------------------------------------------- up
 up() {
   say "up: docker compose up"
+  # токен бота идёт через stdin, а не аргументом: аргументы видны в списке процессов сервера
+  if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
+    printf '%s\n' "$TELEGRAM_BOT_TOKEN" | ssh_ "umask 077; cat > $REMOTE/app/deploy/.bot-token"
+  fi
   ssh_ bash -s -- "$REMOTE" "$BASE" "$SCHEME" <<'EOF'
 set -euo pipefail
+umask 077
 cd "$1/app/deploy"
 [ -s "$1/web10k/.search.sqlite" ] || { echo "нет индекса поисковика $1/web10k/.search.sqlite: запустите world" >&2; exit 1; }
 if [ "$3" = https ]; then
@@ -269,14 +277,23 @@ touch keys/keys.tsv
 chown -R miniweb:miniweb keys   # сервер ключей (MCP) пишет в keys.tsv от имени miniweb; шлюз только читает
 tok=$(grep '^KEYS_MCP_TOKEN=.' .env 2>/dev/null || true)
 [ -n "$tok" ] || tok="KEYS_MCP_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-printf 'WORLD=%s/web10k\nBASE=%s\nSCHEME=%s\nNGINX_SERVER=%s\nUID=%s\nGID=%s\n%s\n' "$1" "$2" "$3" "$server" "$(id -u miniweb)" "$(id -g miniweb)" "$tok" > .env
-docker compose --profile mcp up -d --force-recreate 2>&1 | tail -8
+if [ -s .bot-token ]; then bot="TELEGRAM_BOT_TOKEN=$(head -1 .bot-token)"; rm -f .bot-token
+else bot=$(grep '^TELEGRAM_BOT_TOKEN=.' .env 2>/dev/null || true); fi
+printf 'WORLD=%s/web10k\nBASE=%s\nSCHEME=%s\nNGINX_SERVER=%s\nUID=%s\nGID=%s\n%s\n%s\n' "$1" "$2" "$3" "$server" "$(id -u miniweb)" "$(id -g miniweb)" "$tok" "$bot" > .env
+chmod 600 .env   # токены сервера ключей и бота; umask не меняет права уже существующего файла
+profiles=(--profile mcp)
+[ -n "$bot" ] && profiles+=(--profile bot) || docker compose --profile bot rm -sf telegram-bot >/dev/null 2>&1 || true
+docker compose "${profiles[@]}" up -d --force-recreate 2>&1 | tail -8
 for _ in $(seq 1 30); do
   n=$(docker compose logs gateway 2>/dev/null | grep -c 'шлюз мини-веба' || true)
   [ "$n" -ge 8 ] && break
   sleep 1
 done
 echo "процессов шлюза поднялось: $n из 8; сервер ключей (MCP): $(docker compose --profile mcp ps --status running --services | grep -c keys-mcp) из 1"
+if [ -n "$bot" ]; then
+  for _ in $(seq 1 20); do docker compose --profile bot logs telegram-bot 2>/dev/null | grep -q 'запущен' && break; sleep 1; done
+  echo "телеграм-бот: $(docker compose --profile bot logs telegram-bot 2>&1 | grep -o 'бот @[^ ]* запущен' | tail -1 || echo 'не запустился')"
+else echo "телеграм-бот: нет TELEGRAM_BOT_TOKEN, не запущен"; fi
 [ "$n" -ge 8 ] || { docker compose logs --tail 30 gateway >&2; exit 1; }
 EOF
 }
@@ -374,11 +391,54 @@ t=$(grep '^KEYS_MCP_TOKEN=' .env | cut -d= -f2-)
 body='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 H=(-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream')
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:9100/mcp "${H[@]}" -d "$body"
-curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body" | grep -o createKeyIfNotExist | head -1
+tools=$(curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body")
+echo "$(grep -o createKeyIfNotExist <<< "$tools" | head -1) $(grep -o submitTask <<< "$tools" | head -1)"
+# сдать без ключа нельзя: имя, которому ключ не выдавался, файл сдач не меняется
+body='{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"submitTask","arguments":{"uid":"проверка-деплоя-без-ключа","repo":"https://github.com/example/check"}}}'
+curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body" | grep -o '"isError": *true' | tr -d ' ' | head -1
+if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
+  docker compose --profile bot logs telegram-bot 2>&1 | grep -o 'бот @[^ ]* запущен' | tail -1
+  docker compose --profile bot ps --status running --services | grep -c telegram-bot
+else echo "нет токена"; echo "-"; fi
+# ключ, выданный сервером ключей (MCP), — дальше с ним идём в мир снаружи. Ключи не отзываем (решение пользователя):
+# после первого запуска приходит тот же ключ; подхват нового ключа на лету проверяет сценарий в спецификации
+body='{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"createKeyIfNotExist","arguments":{"uid":"проверка-mcp-ключа"}}}'
+curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["structuredContent"]["key"])' 2>/dev/null || echo
+# ключ, выданный ботом: та же функция бота, в его контейнере и с его правами на keys.tsv (stdin не отдаём: съест скрипт)
+if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
+  docker compose --profile bot exec -T telegram-bot python -c 'import re, sys; sys.path.insert(0, "deploy"); import telegram_bot as b; from pathlib import Path; print(re.search(r"<code>(\w+)</code>", b.give_key("tg:проверка-бота", Path("/keys/keys.tsv"), "")).group(1))' </dev/null 2>/dev/null || echo
+else echo "-"; fi
 EOF
 )
   expect "сервер ключей (MCP) без токена" 401 "$(sed -n 1p <<< "$mcp")"
-  expect "сервер ключей (MCP): инструмент createKeyIfNotExist" createKeyIfNotExist "$(sed -n 2p <<< "$mcp")"
+  expect "сервер ключей (MCP): инструменты" "createKeyIfNotExist submitTask" "$(sed -n 2p <<< "$mcp")"
+  expect "сервер ключей (MCP): без ключа задание не сдать" '"isError":true' "$(sed -n 3p <<< "$mcp")"
+  if [ "$(sed -n 4p <<< "$mcp")" = "нет токена" ]; then echo "  --   телеграм-бот не проверяли: нет TELEGRAM_BOT_TOKEN"
+  else
+    expect "телеграм-бот: контейнер работает" 1 "$(sed -n 5p <<< "$mcp")"
+    grep -q '^бот @' <<< "$(sed -n 4p <<< "$mcp")" && ok "телеграм-бот: $(sed -n 4p <<< "$mcp")" || bad "телеграм-бот не подключился к Telegram"
+  fi
+  # связка: ключ из MCP и из бота пускает в мир снаружи (новый ключ шлюз подхватывает за 5 секунд)
+  admits() { # ключ → «200 200», если сайт и картинка открылись за 15 с
+    local k=$1 a b t0=$SECONDS
+    while [ $((SECONDS - t0)) -lt 15 ]; do
+      a=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $k" "$url")
+      b=$([ -n "$img" ] && curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $k" "$img" || echo 200)
+      [ "$a $b" = "200 200" ] && break
+      sleep 1
+    done
+    echo "$a $b"
+  }
+  local mk bk
+  mk=$(sed -n 6p <<< "$mcp"); bk=$(sed -n 7p <<< "$mcp")
+  if [ -n "$mk" ]; then expect "ключ из сервера ключей (MCP) пускает в мир: сайт, картинка" "200 200" "$(admits "$mk")"
+  else bad "сервер ключей (MCP) не выдал ключ"; fi
+  case $bk in
+    -) echo "  --   ключ из бота не проверяли: нет TELEGRAM_BOT_TOKEN" ;;
+    "") bad "бот не выдал ключ" ;;
+    *) expect "ключ из телеграм-бота пускает в мир: сайт, картинка" "200 200" "$(admits "$bk")" ;;
+  esac
   [ "$fails" -eq 0 ] && say "всё в порядке: $SCHEME://$BASE/" || die "проверок не прошло: $fails"
 }
 
@@ -397,6 +457,7 @@ status() {
 cd "$1/app/deploy"
 docker compose ps
 echo; echo "ключей выдано: $(grep -c . keys/keys.tsv)"
+echo "заданий сдано: $(awk '!/^#/ && NF' keys/submissions.tsv 2>/dev/null | wc -l)"
 echo "журналов участников: $(ls logs 2>/dev/null | wc -l)"
 echo; df -h / | tail -1; free -h | sed -n 2p; uptime
 echo; docker compose exec -T nginx tail -n 5 /var/log/miniweb/access.log 2>/dev/null
@@ -404,6 +465,8 @@ EOF
 }
 
 mcp_token() { ssh_ "grep '^KEYS_MCP_TOKEN=' $REMOTE/app/deploy/.env | cut -d= -f2-"; }
+
+submissions() { ssh_ "cd $REMOTE/app/deploy && python3 submissions.py keys/submissions.tsv"; }
 
 logs() { ssh_ "cd $REMOTE/app/deploy && docker compose exec -T nginx tail -n ${1:-50} /var/log/miniweb/access.log"; }
 
@@ -413,5 +476,6 @@ case $step in
   check|server|code|world|cert|up|verify|status) "$step" ;;
   keys|logs) "$step" "$@" ;;
   mcp-token) mcp_token ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  submissions) submissions ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

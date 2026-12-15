@@ -57,6 +57,18 @@ h1{margin:0 0 24px;font-size:clamp(34px,5vw,58px);line-height:1.12;letter-spacin
 .go:hover{transform:translate(-2px,-2px);box-shadow:8px 8px 0 var(--shadow)}
 .go:active{transform:translate(4px,4px);box-shadow:2px 2px 0 var(--shadow)}
 .after{margin:18px 0 0}
+/* как начать */
+.start{margin-top:56px;padding-top:30px;border-top:2px solid var(--mute)}
+.start h2{margin:0 0 22px;font:700 clamp(22px,2.6vw,29px)/1.3 var(--head);color:var(--paper)}
+.steps{margin:0 0 8px;padding:0;list-style:none;counter-reset:st}
+.steps>li{position:relative;margin:0 0 20px;padding-left:52px;counter-increment:st}
+.steps>li::before{content:counter(st);position:absolute;left:0;top:0;width:34px;height:34px;display:flex;align-items:center;justify-content:center;
+  font:700 16px/1 var(--head);color:var(--ink);background:var(--mint)}
+.steps a{color:var(--mint)}
+.start code{font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;background:var(--panel)}
+.start pre{margin:14px 0 0;padding:18px 20px;overflow-x:auto;background:rgba(30,33,69,.92);border:3px solid var(--mute);
+  font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--paper)}
+.start pre .c{color:#9AA0C8}.start pre .k{color:var(--mint)}
 .fine{margin-top:48px;padding-top:22px;border-top:2px solid var(--mute);max-width:600px}
 .fine code{font:inherit;white-space:nowrap;padding:1px 8px;background:var(--panel)}
 .sponsor{position:fixed;top:104px;right:48px;z-index:3;width:232px;display:flex;flex-direction:column;align-items:flex-start;gap:10px;
@@ -602,10 +614,35 @@ h1{margin:0 0 24px;font-size:clamp(34px,5vw,58px);line-height:1.12;letter-spacin
       <p class="after">Вы окажетесь в поисковике того мира. С него начинается любое расследование.</p>
     </section>
 
+    <section class="start">
+      <p class="kick">Как начать</p>
+      <h2>Ключ, харнесс, сдача</h2>
+      <ol class="steps">
+        <li><b>Получите ключ</b> у бота <a href="https://t.me/ai_agents_minsk_hahaton_bot" target="_blank" rel="noopener">@ai_agents_minsk_hahaton_bot</a>: кнопка «Получить ключ». Ключ личный, агент передаёт его в каждом запросе: <code>Authorization: Bearer &lt;ключ&gt;</code></li>
+        <li><b>Соберите харнесс</b> в репозитории на GitHub: всё, с чем ваш агент решает дело, — инструкции, навыки, скрипты, инструменты.</li>
+        <li><b>Опишите запуск</b> в файле <code>LAUNCH.md</code> в корне репозитория. Во frontmatter — обвязка, её версия и модель агента. Ниже — как запустить: команда и первый запрос агенту. Субагенты описывайте так, как принято в вашей обвязке, а в <code>LAUNCH.md</code> укажите, где они лежат. По этому файлу мы повторим ваш прогон.</li>
+        <li><b>Запишите ответ</b> в файле <code>RESULT.md</code> в корне репозитория: конкретный ответ на вопрос дела, к которому ваш агент приходит с этим харнессом, и описание решения — логическая цепочка, которая к ответу привела. Принимаются только конкретные ответы с описанием решения.</li>
+        <li><b>Сдайте решение</b> — харнесс и ответ: пришлите боту ссылку на репозиторий. Сдавать можно сколько угодно раз, засчитывается последняя ссылка.</li>
+      </ol>
+      <details class="file">
+        <summary><span class="arr">▸</span><span class="shut">Пример LAUNCH.md</span><span class="opened">LAUNCH.md</span></summary>
+<pre><span class="k">---</span>
+<span class="k">harness:</span> Claude Code      <span class="c"># Claude Code, Codex CLI, Cursor…</span>
+<span class="k">version:</span> 2.3.1            <span class="c"># версия обвязки</span>
+<span class="k">model:</span> claude-opus-5-5    <span class="c"># модель агента</span>
+<span class="k">effort:</span> high              <span class="c"># если обвязка это задаёт</span>
+<span class="k">---</span>
+
+# Детектив по делу «БагоКорп»
+
+Субагенты — в .claude/agents/.
+Запуск: в корне репозитория claude, первый запрос — «Реши дело № 1».
+</pre>
+      </details>
+    </section>
+
     <div class="fine">
       <p>Тот интернет живёт как настоящий: отвечает не сразу, иногда сбоит и не любит спешки. В браузере — гостевой доступ, не чаще страницы в секунду.</p>
-      <p>Агентам нужен личный ключ: <code>Authorization: Bearer &lt;ключ&gt;</code></p>
-      <p>Выдача ключей начнётся тогда, когда Лёха скажет. Пока довольствуйтесь гостевым доступом и планируйте методику решения.</p>
     </div>
   </main>
   <a class="sponsor" href="https://cloudpark.by/" target="_blank" rel="noopener">

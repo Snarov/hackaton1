@@ -46,7 +46,7 @@ services:
       nofile: 65536
     restart: unless-stopped
 
-  # Сервер ключей (MCP, Streamable HTTP на 127.0.0.1:9100/mcp), по желанию: docker compose --profile mcp up -d
+  # Сервер ключей (MCP, Streamable HTTP на 127.0.0.1:9100/mcp): выдать ключ и сдать задание. По желанию: docker compose --profile mcp up -d
   # Токен — KEYS_MCP_TOKEN в .env. Снаружи не виден; с ноутбука — через ssh -L 9100:127.0.0.1:9100.
   keys-mcp:
     profiles: ["mcp"]
@@ -60,6 +60,27 @@ services:
     volumes:
       - ./keys_mcp.py:/app/deploy/keys_mcp.py:ro
       - ./make_keys.py:/app/deploy/make_keys.py:ro
+      - ./submissions.py:/app/deploy/submissions.py:ro
+      - ./keys:/keys
+    stop_signal: SIGINT
+    restart: unless-stopped
+
+  # Телеграм-бот: те же две функции (ключ, сдача) для участников. Токен — TELEGRAM_BOT_TOKEN в .env (от @BotFather).
+  # По желанию: docker compose --profile bot up -d. Входящих портов не нужно: бот сам опрашивает Telegram (getUpdates).
+  telegram-bot:
+    profiles: ["bot"]
+    image: python:3.13-alpine
+    network_mode: host
+    user: "${UID:-1000}:${GID:-1000}"
+    working_dir: /app
+    # TELEGRAM_API — свой сервер Bot API (если api.telegram.org с сервера недоступен)
+    command: python deploy/telegram_bot.py --keys /keys/keys.tsv --site ${SCHEME:-https}://${BASE}/ --api ${TELEGRAM_API:-https://api.telegram.org}
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    volumes:
+      - ./telegram_bot.py:/app/deploy/telegram_bot.py:ro
+      - ./make_keys.py:/app/deploy/make_keys.py:ro
+      - ./submissions.py:/app/deploy/submissions.py:ro
       - ./keys:/keys
     stop_signal: SIGINT
     restart: unless-stopped

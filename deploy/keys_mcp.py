@@ -1,13 +1,18 @@
-"""Сервер ключей (ОВ-8): MCP-сервер с одним инструментом createKeyIfNotExist(uid).
+"""Сервер ключей (ОВ-8): MCP-сервер с двумя инструментами.
 
-Выдаёт участнику личный ключ к мини-вебу; если ключ у него уже есть, возвращает этот ключ
-с флагом existing=true, новый не создаёт. Ключи пишутся в тот же keys/keys.tsv, что и
-у make_keys.py; шлюз перечитывает файл сам, новый ключ начинает работать через несколько секунд.
+createKeyIfNotExist(uid) выдаёт участнику личный ключ к мини-вебу; если ключ у него уже есть,
+возвращает этот ключ с флагом existing=true, новый не создаёт. Ключи пишутся в тот же
+keys/keys.tsv, что и у make_keys.py; шлюз перечитывает файл сам, новый ключ начинает работать
+через несколько секунд.
+
+submitTask(uid, repo) сдаёт задание: ссылку на репозиторий GitHub. Только участнику, у которого
+уже есть ключ. Сдавать можно много раз, последняя сдача заменяет прежнюю (keys/submissions.tsv).
 
   python3 keys_mcp.py                       stdio: агент запускает сервер сам
   python3 keys_mcp.py --http 9100           Streamable HTTP на 127.0.0.1:9100/mcp,
                                             токен — переменная KEYS_MCP_TOKEN (Authorization: Bearer)
   --keys ПУТЬ                               файл ключей вместо deploy/keys/keys.tsv
+  --submissions ПУТЬ                        файл сдач (по умолчанию submissions.tsv рядом с ключами)
 
 Только стандартная библиотека Python 3.11+, как и шлюз.
 """
@@ -23,10 +28,12 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from make_keys import KEYS, BadUid, create_key_if_not_exist  # noqa: E402
+from submissions import BadRepo, NoKey, submit  # noqa: E402
 
 NAME = "createKeyIfNotExist"
+SUBMIT = "submitTask"
 VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-SERVER = {"name": "miniweb-keys", "title": "Ключи мини-веба", "version": "1.0.0"}
+SERVER = {"name": "miniweb-keys", "title": "Ключи мини-веба", "version": "1.1.0"}
 TOOL = {
     "name": NAME,
     "title": "Выдать ключ, если его нет",
@@ -56,6 +63,40 @@ TOOL = {
     "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
                     "openWorldHint": False},
 }
+SUBMIT_TOOL = {
+    "name": SUBMIT,
+    "title": "Сдать задание",
+    "description": (
+        "Сдаёт задание участника: ссылку на его репозиторий GitHub. Только участнику, которому уже выдан "
+        "ключ (createKeyIfNotExist); без ключа — ошибка. Сдавать можно сколько угодно раз: новая сдача "
+        "заменяет прежнюю (replaced=true, previous — прежняя ссылка)."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "uid": {"type": "string", "minLength": 1, "maxLength": 128,
+                    "description": "Имя участника или команды — то же, под которым выдан ключ"},
+            "repo": {"type": "string", "minLength": 1, "maxLength": 300,
+                     "description": "Ссылка на репозиторий: https://github.com/<владелец>/<репозиторий>"},
+        },
+        "required": ["uid", "repo"],
+        "additionalProperties": False,
+    },
+    "outputSchema": {
+        "type": "object",
+        "properties": {
+            "uid": {"type": "string"},
+            "repo": {"type": "string", "description": "Сданный репозиторий, приведённый к https://github.com/<владелец>/<репозиторий>"},
+            "submittedAt": {"type": "string", "description": "Время сдачи, UTC, ISO 8601"},
+            "replaced": {"type": "boolean", "description": "true — была прежняя сдача, она заменена"},
+            "previous": {"type": ["string", "null"], "description": "Прежний сданный репозиторий или null"},
+        },
+        "required": ["uid", "repo", "submittedAt", "replaced", "previous"],
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True,
+                    "openWorldHint": False},
+}
+TOOLS = {NAME: TOOL, SUBMIT: SUBMIT_TOOL}
 
 
 class Rpc(Exception):
@@ -64,10 +105,12 @@ class Rpc(Exception):
         self.code = code
 
 
-def call_tool(keys: Path, params: dict) -> dict:
-    if params.get("name") != NAME:
-        raise Rpc(-32602, f"Нет инструмента {params.get('name')!r}, есть только {NAME}")
+def call_tool(keys: Path, params: dict, subs: Path | None = None) -> dict:
+    if params.get("name") not in TOOLS:
+        raise Rpc(-32602, f"Нет инструмента {params.get('name')!r}, есть {', '.join(TOOLS)}")
     args = params.get("arguments") or {}
+    if params["name"] == SUBMIT:
+        return submit_tool(keys, args if isinstance(args, dict) else {}, subs)
     try:
         uid, key, existing = create_key_if_not_exist(args.get("uid") if isinstance(args, dict) else None, keys)
     except BadUid as e:
@@ -83,7 +126,19 @@ def call_tool(keys: Path, params: dict) -> dict:
     return {"content": [{"type": "text", "text": text}], "structuredContent": out, "isError": False}
 
 
-def handle(keys: Path, msg) -> dict | None:
+def submit_tool(keys: Path, args: dict, subs: Path | None = None) -> dict:
+    try:
+        out = submit(args.get("uid"), args.get("repo"), keys, subs)
+    except (BadUid, BadRepo, NoKey) as e:
+        return {"content": [{"type": "text", "text": f"Задание не сдано: {e}."}], "isError": True}
+    log(f"сдано задание: {out['uid']} -> {out['repo']}" + (f" (было {out['previous']})" if out["replaced"] else ""))
+    text = f"Задание «{out['uid']}» сдано: {out['repo']}"
+    if out["replaced"]:
+        text += f"\nПрежняя сдача заменена (была {out['previous']})."
+    return {"content": [{"type": "text", "text": text}], "structuredContent": out, "isError": False}
+
+
+def handle(keys: Path, msg, subs: Path | None = None) -> dict | None:
     """Одно сообщение JSON-RPC → ответ; на уведомление ответа нет."""
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
         return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None,
@@ -97,14 +152,16 @@ def handle(keys: Path, msg) -> dict | None:
             result = {"protocolVersion": asked if asked in VERSIONS else VERSIONS[0],
                       "capabilities": {"tools": {"listChanged": False}},
                       "serverInfo": SERVER,
-                      "instructions": f"Один инструмент: {NAME}(uid) — выдать участнику ключ, если его ещё нет, "
-                                      "или вернуть существующий (existing=true)."}
+                      "instructions": f"{NAME}(uid) — выдать участнику ключ, если его ещё нет, "
+                                      "или вернуть существующий (existing=true). "
+                                      f"{SUBMIT}(uid, repo) — сдать задание участника с ключом: ссылку "
+                                      "на репозиторий GitHub; новая сдача заменяет прежнюю."}
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [TOOL]}
+            result = {"tools": list(TOOLS.values())}
         elif method == "tools/call":
-            result = call_tool(keys, params)
+            result = call_tool(keys, params, subs)
         else:
             raise Rpc(-32601, f"Method not found: {method}")
     except Rpc as e:
@@ -115,33 +172,33 @@ def handle(keys: Path, msg) -> dict | None:
     return {"jsonrpc": "2.0", "id": msg["id"], "result": result}
 
 
-def handle_raw(keys: Path, raw: str | bytes):
+def handle_raw(keys: Path, raw: str | bytes, subs: Path | None = None):
     """Текст сообщения (или пачки сообщений) → ответ для отправки или None."""
     try:
         msg = json.loads(raw)
     except ValueError:
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
     if isinstance(msg, list):
-        out = [r for r in (handle(keys, m) for m in msg) if r is not None]
+        out = [r for r in (handle(keys, m, subs) for m in msg) if r is not None]
         return out or None
-    return handle(keys, msg)
+    return handle(keys, msg, subs)
 
 
 def log(text: str) -> None:
     print(f"keys_mcp: {text}", file=sys.stderr, flush=True)
 
 
-def serve_stdio(keys: Path) -> None:
+def serve_stdio(keys: Path, subs: Path | None = None) -> None:
     for line in sys.stdin:
         if not line.strip():
             continue
-        out = handle_raw(keys, line)
+        out = handle_raw(keys, line, subs)
         if out is not None:
             sys.stdout.write(json.dumps(out, ensure_ascii=False) + "\n")
             sys.stdout.flush()
 
 
-def serve_http(keys: Path, host: str, port: int, token: str) -> None:
+def serve_http(keys: Path, host: str, port: int, token: str, subs: Path | None = None) -> None:
     local = {"localhost", "127.0.0.1", "::1", "[::1]"}
 
     class Handler(BaseHTTPRequestHandler):
@@ -168,7 +225,7 @@ def serve_http(keys: Path, host: str, port: int, token: str) -> None:
             if not hmac.compare_digest(auth.encode(), f"Bearer {token}".encode()):
                 return self.reply(401, extra={"WWW-Authenticate": "Bearer"})
             n = int(self.headers.get("Content-Length") or 0)
-            out = handle_raw(keys, self.rfile.read(n))
+            out = handle_raw(keys, self.rfile.read(n), subs)
             if out is None:
                 return self.reply(202)
             self.reply(200, out)
@@ -192,16 +249,18 @@ def serve_http(keys: Path, host: str, port: int, token: str) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keys", default=str(KEYS), help="файл ключ<TAB>участник")
+    ap.add_argument("--submissions", help="файл сдач (по умолчанию submissions.tsv рядом с ключами)")
     ap.add_argument("--http", type=int, metavar="ПОРТ", help="Streamable HTTP вместо stdio")
     ap.add_argument("--host", default="127.0.0.1")
     a = ap.parse_args()
     keys = Path(a.keys)
+    subs = Path(a.submissions) if a.submissions else None
     if a.http is None:
-        return serve_stdio(keys)
+        return serve_stdio(keys, subs)
     token = os.environ.get("KEYS_MCP_TOKEN", "")
     if len(token) < 16:
         sys.exit("Нужен токен: KEYS_MCP_TOKEN, не короче 16 символов")
-    serve_http(keys, a.host, a.http, token)
+    serve_http(keys, a.host, a.http, token, subs)
 
 
 if __name__ == "__main__":
