@@ -68,7 +68,8 @@ def clean_name(tokens):
     """Срезает мусор OCR в начале наименования: до первого слова из 2+ кириллических букв."""
     for k, t in enumerate(tokens):
         if len(re.findall(r"[а-яёА-ЯЁ]", t)) >= 2 or len(re.findall(r"[A-Za-z]", t)) >= 3:
-            tail = tokens[k:]
+            tail = list(tokens[k:])
+            tail[0] = re.sub(r"^[(\[]([а-яё]{2,})", r"С\1", tail[0])  # Tesseract читает «С» как «(» или «["
             while tail and len(re.findall(r"[а-яёА-ЯЁA-Za-z]", tail[-1])) < 2:
                 tail = tail[:-1]  # мусор в конце: «_», «о», цифры
             return " ".join(tail).strip(" -–|.,:;")
