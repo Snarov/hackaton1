@@ -13,6 +13,8 @@ import os
 import re
 import sys
 
+import cv2
+import numpy as np
 import pymupdf
 import tesserocr
 from PIL import Image
@@ -37,6 +39,17 @@ def orient(img):
     return img.rotate(deg, expand=True) if deg else img
 
 
+def remove_lines(img):
+    """Убирает длинные горизонтальные и вертикальные линии сетки таблицы."""
+    a = np.array(img)
+    bw = cv2.adaptiveThreshold(a, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    h = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (a.shape[1] // 30, 1)))
+    v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, a.shape[0] // 30)))
+    lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((3, 3), np.uint8))
+    text = cv2.bitwise_and(bw, cv2.bitwise_not(lines))
+    return Image.fromarray(255 - text)
+
+
 def ocr(img):
     with tesserocr.PyTessBaseAPI(path=TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
         api.SetImage(img)
@@ -58,7 +71,7 @@ def main(pdf_path, out_path):
     doc = pymupdf.open(pdf_path)
     result = {"materials": [], "works": [], "needed": []}
     for i, page in enumerate(doc, start=1):
-        text = ocr(orient(render(page)))
+        text = ocr(remove_lines(orient(render(page))))
         low = text.lower()
         rows = parse_lines(text)
         if "наименование работ" in low:
