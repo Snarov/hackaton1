@@ -30,13 +30,17 @@ DOUBLE_RE = re.compile(r"^([-–]|\d+(?:[.,]\d+)?)/([-–]|\d+(?:[.,]\d+)?)$")
 def unit_of(tok):
     """Единица из токена OCR с учётом типичных искажений; None — не единица."""
     raw = tok.lower().strip(".,:;'’`\"|")
-    if raw in ("wm", "win", "wn", "um", "iw", "wт"):
+    if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw"):
         return "шт"
+    if raw in ("№", "n°"):
+        return "м3"  # Tesseract читает «м³» как «№»
     t = re.sub(r"[^а-яёa-z0-9?²³/]", "", raw.translate(LAT2CYR))
-    if t.startswith(("кмка", "кмкд")):
+    if t.startswith("км") and ("ка" in t or "кд" in t):
         return "км.каб"
-    if t.startswith("кмтр"):
+    if re.match(r"^км[тм]р", t):
         return "км.тр"
+    if re.match(r"^с[тм]р", t):
+        return "стр.дл"
     if t.startswith("кмлен"):
         return "км"
     if "/" in t:
@@ -54,6 +58,8 @@ def unit_of(tok):
 def to_num(tok):
     tok = tok.strip(".,:;'’`\"|")
     if NUM_RE.match(tok):
+        if re.match(r"^0\d+$", tok):  # потерянная запятая: «045» → 0,45
+            tok = "0." + tok[1:]
         return float(tok.replace(",", ".").replace("–", "-"))
     return None
 
@@ -62,7 +68,10 @@ def clean_name(tokens):
     """Срезает мусор OCR в начале наименования: до первого слова из 2+ кириллических букв."""
     for k, t in enumerate(tokens):
         if len(re.findall(r"[а-яёА-ЯЁ]", t)) >= 2 or len(re.findall(r"[A-Za-z]", t)) >= 3:
-            return " ".join(tokens[k:]).strip(" -–|.,:;")
+            tail = tokens[k:]
+            while tail and len(re.findall(r"[а-яёА-ЯЁA-Za-z]", tail[-1])) < 2:
+                tail = tail[:-1]  # мусор в конце: «_», «о», цифры
+            return " ".join(tail).strip(" -–|.,:;")
     return ""
 
 
