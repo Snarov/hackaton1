@@ -170,7 +170,7 @@ def main(pdf_path, out_path):
         text = ocr(remove_lines(orient(render(page))))
         low = text.lower()
         head = low[:600]
-        if "наименование работ" in low and re.search(r"кол-?[вb6]", head):
+        if "наименование работ" in low[:300]:
             for kind, name, u, q, _ in parse_page(text):
                 key = "needed" if kind == "needed" else "works"
                 result[key].append({"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
