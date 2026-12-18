@@ -112,6 +112,8 @@ def parse_line(line):
         dm = DOUBLE_RE.match(toks[k].strip(".,:;'’`\"|"))
         q = to_num(toks[k])
         if q is None and not dm:
+            if re.search(r"[а-яёА-ЯЁ]{3,}", toks[k]):
+                return []  # после количества не бывает слов: число в середине строки — не объём
             continue
         for w in (2, 1):
             if k - w < 0:
