@@ -33,7 +33,7 @@ def unit_of(tok):
     if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw"):
         return "шт"
     if raw in ("№", "n°"):
-        return "м3"  # Tesseract читает «м³» как «№»
+        return "м?"  # Tesseract читает «м²» и «м³» одинаково, как «№»: решает вид работы
     t = re.sub(r"[^а-яёa-z0-9?²³/]", "", raw.translate(LAT2CYR))
     if t.startswith("км") and ("ка" in t or "кд" in t):
         return "км.каб"
@@ -135,7 +135,21 @@ def ocr_pp(img):
     return "\n".join(" ".join(t for _, t in sorted(ln["parts"])) for ln in lines)
 
 
+# Работы, которые по ГЭСН измеряются площадью: планировка, покрытия, укладка, посев, окраска
+AREA_WORK = re.compile(r"планировк|покрыти|укладк|мощени|посев|окраск|огрунтовк|облицовк", re.I)
+
+
+def resolve_unit(name, u):
+    if u != "м?":
+        return u
+    return "м2" if AREA_WORK.search(name) else "м3"
+
+
 def parse_line(line):
+    return [(n, resolve_unit(n, u), q) for n, u, q in _parse_line(line)]
+
+
+def _parse_line(line):
     """Строка таблицы → список (имя, единица, количество). Пустой список — не строка с объёмом."""
     toks = line.split()
     for k in range(len(toks) - 1, 0, -1):
