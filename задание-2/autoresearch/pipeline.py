@@ -177,6 +177,9 @@ def is_stamp(line):
     return bool(CIPHER_RE.search(line)) or sum(w in low for w in STAMP_WORDS) >= 2
 
 
+HEADER_WORDS = ("тип, марка", "единица", "масса", "примечан", "опросного", "поставщик", "изме-", "обозначение")
+
+
 def parse_page(text):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
     out, needed, pending = [], False, []
@@ -184,7 +187,8 @@ def parse_page(text):
         low = line.lower()
         if is_stamp(line):
             break  # основная надпись (штамп): таблица закончилась
-        if "наименован" in low:
+        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2:
+            pending = []
             continue  # шапка таблицы
         if "потребн" in low or re.search(r"кол-?[вb6][о0o]", low):
             needed = True
@@ -196,7 +200,9 @@ def parse_page(text):
             if needed and words and not line.strip().startswith(("-", "–")):
                 needed = False
             txt = clean_name(line.split())
-            if txt:
+            if txt and is_caps_header(txt):
+                pending = []  # заголовок раздела не входит в наименование позиции
+            elif txt:
                 pending.append(txt)
             continue
         for name, u, q in rows:
