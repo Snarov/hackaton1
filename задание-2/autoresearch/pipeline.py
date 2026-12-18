@@ -178,6 +178,12 @@ def parse_page(text):
     return out
 
 
+def has_header(text, phrase):
+    """Слово шапки с допуском на опечатки OCR («Наиненование», «ха кто истика»)."""
+    from rapidfuzz import fuzz
+    return fuzz.partial_ratio(phrase, text) >= 85
+
+
 def main(pdf_path, out_path):
     doc = pymupdf.open(pdf_path)
     result = {"materials": [], "works": [], "needed": []}
@@ -185,11 +191,11 @@ def main(pdf_path, out_path):
         text = ocr(remove_lines(orient(render(page))))
         low = text.lower()
         head = low[:600]
-        if "наименование работ" in low[:300]:
+        if has_header(low[:300], "наименование работ"):
             for kind, name, u, q, _ in parse_page(text):
                 key = "needed" if kind == "needed" else "works"
                 result[key].append({"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
-        elif any(k in head for k in ("техническ", "поставщик", "опросного", "код продукц")):
+        elif any(has_header(head, k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
             for kind, name, u, q, before in parse_page(text):
                 m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
                 if m:
