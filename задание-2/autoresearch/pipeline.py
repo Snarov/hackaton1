@@ -22,8 +22,48 @@ from PIL import Image
 TESSDATA = os.environ.get("TESSDATA_PREFIX", "")
 DPI = 200
 
-UNIT_RE = r"(км\.?\s?каб|км\.?\s?тр|км\.?\s?ленты|км|м2|м3|м²|м³|м|шт\.?|кг|участок|стр\.?\s?дл|компл\.?)"
-LINE_RE = re.compile(r"^(?P<name>.*?\S)\s+" + UNIT_RE + r"\s+(?P<qty>\d+(?:[.,]\d+)?)\s*\S{0,3}$", re.I)
+LAT2CYR = str.maketrans("aceopxykmtbhABCEHKMOPTXY", "асеорхукмтвнАВСЕНКМОРТХУ")
+NUM_RE = re.compile(r"^[-–]?\d+(?:[.,]\d+)?$")
+DOUBLE_RE = re.compile(r"^([-–]|\d+(?:[.,]\d+)?)/([-–]|\d+(?:[.,]\d+)?)$")
+
+
+def unit_of(tok):
+    """Единица из токена OCR с учётом типичных искажений; None — не единица."""
+    raw = tok.lower().strip(".,:;'’`\"|")
+    if raw in ("wm", "win", "wn", "um", "iw", "wт"):
+        return "шт"
+    t = re.sub(r"[^а-яёa-z0-9?²³/]", "", raw.translate(LAT2CYR))
+    if t.startswith(("кмка", "кмкд")):
+        return "км.каб"
+    if t.startswith("кмтр"):
+        return "км.тр"
+    if t.startswith("кмлен"):
+        return "км"
+    if "/" in t:
+        parts = [unit_of(x) for x in t.split("/")]
+        return "/".join(parts) if all(parts) else None
+    table = {"км": "км", "м": "м", "м2": "м2", "м?": "м2", "м²": "м2", "м3": "м3", "м³": "м3", "мз": "м3",
+             "кг": "кг", "участок": "участок", "стрдл": "стр.дл", "компл": "компл", "ит": "шт", "шм": "шт"}
+    if t in table:
+        return table[t]
+    if t.startswith("шт") or t in ("шп", "шн", "ш"):
+        return "шт"
+    return None
+
+
+def to_num(tok):
+    tok = tok.strip(".,:;'’`\"|")
+    if NUM_RE.match(tok):
+        return float(tok.replace(",", ".").replace("–", "-"))
+    return None
+
+
+def clean_name(tokens):
+    """Срезает мусор OCR в начале наименования: до первого слова из 2+ кириллических букв."""
+    for k, t in enumerate(tokens):
+        if len(re.findall(r"[а-яёА-ЯЁ]", t)) >= 2 or len(re.findall(r"[A-Za-z]", t)) >= 3:
+            return " ".join(tokens[k:]).strip(" -–|.,:;")
+    return ""
 
 
 def render(page):
@@ -56,15 +96,47 @@ def ocr(img):
         return api.GetUTF8Text()
 
 
-def parse_lines(text):
-    rows = []
-    for line in text.splitlines():
-        line = line.strip()
-        m = LINE_RE.match(line)
-        if not m:
+def parse_line(line):
+    """Строка таблицы → список (имя, единица, количество). Пустой список — не строка с объёмом."""
+    toks = line.split()
+    for k in range(len(toks) - 1, 0, -1):
+        dm = DOUBLE_RE.match(toks[k].strip(".,:;'’`\"|"))
+        q = to_num(toks[k])
+        if q is None and not dm:
             continue
-        rows.append({"name": m.group("name").strip(" -–|"), "unit": m.group(2), "qty": float(m.group("qty").replace(",", "."))})
-    return rows
+        for w in (2, 1):
+            if k - w < 0:
+                continue
+            u = unit_of("".join(toks[k - w:k]))
+            if u:
+                name = clean_name(toks[:k - w])
+                if dm and "/" in u:
+                    units, vals = u.split("/"), dm.groups()
+                    return [(name, uu, float(v.replace(",", "."))) for uu, v in zip(units, vals) if v not in "-–"]
+                if dm:
+                    return [(name, u, float(v.replace(",", "."))) for v in dm.groups() if v not in "-–"]
+                return [(name, u, q)]
+        return []
+    return []
+
+
+def parse_page(text):
+    """Строки страницы: (вид, имя, единица, количество); вид — rows или needed."""
+    out, needed = [], False
+    for line in text.splitlines():
+        low = line.lower()
+        if "потребн" in low:
+            needed = True
+            continue
+        rows = parse_line(line)
+        if not rows:
+            words = re.findall(r"[А-ЯЁ][а-яё]{4,}", line)
+            if needed and words and not line.strip().startswith(("-", "–")):
+                needed = False
+            continue
+        for name, u, q in rows:
+            out.append(("needed" if needed else "rows", name, u, q))
+    return out
 
 
 def main(pdf_path, out_path):
@@ -73,15 +145,15 @@ def main(pdf_path, out_path):
     for i, page in enumerate(doc, start=1):
         text = ocr(remove_lines(orient(render(page))))
         low = text.lower()
-        rows = parse_lines(text)
         if "наименование работ" in low:
-            for r in rows:
-                result["works"].append({"section": "", "num": "", **r, "page": i})
+            for kind, name, u, q in parse_page(text):
+                key = "needed" if kind == "needed" else "works"
+                result[key].append({"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
         elif "техническая характеристика" in low or "спецификация" in low:
-            for r in rows:
-                m = re.match(r"^(\d+\.\d+)\s+(.*)$", r["name"])
-                pos, name = (m.group(1), m.group(2)) if m else ("", r["name"])
-                result["materials"].append({"pos": pos, "name": name, "mark": "", "unit": r["unit"], "qty": r["qty"], "page": i})
+            for kind, name, u, q in parse_page(text):
+                m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
+                pos, nm = (m.group(1), m.group(2)) if m else ("", name)
+                result["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
 
