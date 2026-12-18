@@ -188,7 +188,8 @@ CIPHER_RE = re.compile(r"\b\d{2,}-\d{2,}-[А-ЯЁA-Z]{2,}")
 def is_stamp(line):
     """Строка основной надписи по ГОСТ: шифр документа или 2+ слова граф штампа."""
     low = line.lower()
-    return bool(CIPHER_RE.search(line)) or sum(w in low for w in STAMP_WORDS) >= 2
+    words = set(re.findall(r"[\w.№]+", low))
+    return bool(CIPHER_RE.search(line)) or sum(w in words for w in STAMP_WORDS) >= 2
 
 
 HEADER_WORDS = ("тип, марка", "единица", "масса", "примечан", "опросного", "поставщик", "изме-", "обозначение")
@@ -199,11 +200,11 @@ def parse_page(text):
     out, needed, pending = [], False, []
     for line in text.splitlines():
         low = line.lower()
-        if is_stamp(line):
-            break  # основная надпись (штамп): таблица закончилась
         if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2:
             pending = []
             continue  # шапка таблицы
+        if is_stamp(line):
+            break  # основная надпись (штамп): таблица закончилась
         if "потребн" in low or re.search(r"кол-?[вb6][о0o]", low):
             needed = True
             pending = []
