@@ -296,35 +296,45 @@ def extract(text, kind, i):
     return res
 
 
-def same_row(a, b):
+def name_sim(a, b):
     from rapidfuzz import fuzz
-    if a["unit"] != b["unit"] or abs(a["qty"] - b["qty"]) > 1e-9:
-        return 0
-    na, nb = (x["name"].lower().translate(LAT2CYR) for x in (a, b))
-    r = fuzz.token_set_ratio(na, nb)
-    return r if r >= 60 else 0
+    return fuzz.token_set_ratio(a["name"].lower().translate(LAT2CYR), b["name"].lower().translate(LAT2CYR))
 
 
-def vote(lists, need=2):
-    """Строки нескольких моделей → строки, которые подтвердили не меньше need моделей."""
-    clusters = []
+def vote(lists, need=2, solo_known=0.75):
+    """Строки нескольких моделей → итог.
+
+    Группа — строки разных моделей с похожим наименованием и той же единицей.
+    Количество, которое подтвердили need моделей, принимается. Строка одной модели
+    принимается, если её наименование почти целиком из словаря и другие модели
+    не дают для неё другого количества.
+    """
+    groups = []
     for e, rows in enumerate(lists):
         for row in rows:
             best, best_r = None, 0
-            for c in clusters:
-                if e in c:
+            for g in groups:
+                if e in g or any(x["unit"] != row["unit"] for x in g.values()):
                     continue
-                r = max(same_row(row, x) for x in c.values())
-                if r > best_r:
-                    best, best_r = c, r
+                r = max(name_sim(row, x) for x in g.values())
+                if r >= 75 and r > best_r:
+                    best, best_r = g, r
             if best is None:
-                clusters.append({e: row})
+                groups.append({e: row})
             else:
                 best[e] = row
     out = []
-    for c in clusters:
-        if len(c) >= need:
-            out.append(max(c.values(), key=lambda r: (known_share(r["name"]), len(r["name"]))))  # больше слов из словаря
+    for g in groups:
+        rows = list(g.values())
+        by_qty = {}
+        for r in rows:
+            by_qty.setdefault(round(r["qty"], 6), []).append(r)
+        qty, agree = max(by_qty.items(), key=lambda kv: len(kv[1]))
+        pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
+        if len(agree) >= need:
+            out.append(pick(agree))
+        elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
+            out.append(rows[0])
     return out
 
 
