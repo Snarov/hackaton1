@@ -314,7 +314,7 @@ def vote(lists, need=2, solo_known=0.75):
         for row in rows:
             best, best_r = None, 0
             for g in groups:
-                if e in g or any(x["unit"] != row["unit"] for x in g.values()):
+                if e in g or any(unit_family(x["unit"]) != unit_family(row["unit"]) for x in g.values()):
                     continue
                 r = max(name_sim(row, x) for x in g.values())
                 if r >= 75 and r > best_r:
@@ -330,12 +330,25 @@ def vote(lists, need=2, solo_known=0.75):
         for r in rows:
             by_qty.setdefault(round(r["qty"], 6), []).append(r)
         qty, agree = max(by_qty.items(), key=lambda kv: len(kv[1]))
+        if len(agree) < need and len(by_qty) > 1 and len({digits(q) for q in by_qty}) == 1:
+            agree = [r for r in rows if round(r["qty"], 6) == min(by_qty)]  # потерянная запятая: 105 → 10,5
+            agree += [r for r in rows if r not in agree]
         pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
-        if len(agree) >= need:
-            out.append(pick(agree))
+        units = [r["unit"] for r in rows]
+        unit = max(set(units), key=lambda u: (units.count(u) + (u != "м"), u))  # м² и м³ точнее «м» без индекса
+        if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
+            out.append(dict(pick(agree), unit=unit, qty=agree[0]["qty"]))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
             out.append(rows[0])
     return out
+
+
+def unit_family(u):
+    return "м" if u in ("м", "м2", "м3") else u
+
+
+def digits(q):
+    return re.sub(r"[^1-9]", "", f"{q:.6f}")
 
 
 def main(pdf_path, out_path):
