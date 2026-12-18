@@ -100,10 +100,39 @@ def remove_lines(img):
     return Image.fromarray(255 - text)
 
 
-def ocr(img):
-    with tesserocr.PyTessBaseAPI(path=TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
+TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast") + "/"
+_PP = []
+
+
+def ocr(img, path=None):
+    with tesserocr.PyTessBaseAPI(path=path or TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
         api.SetImage(img)
         return api.GetUTF8Text()
+
+
+def ocr_pp(img):
+    """PP-OCRv5 (eslav): фрагменты с рамками → строки текста по вертикали."""
+    if not _PP:
+        from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
+        _PP.append(RapidOCR(params={
+            "Det.ocr_version": OCRVersion.PPOCRV5, "Det.model_type": ModelType.MOBILE,
+            "Rec.lang_type": LangRec.ESLAV, "Rec.ocr_version": OCRVersion.PPOCRV5, "Rec.model_type": ModelType.MOBILE,
+            "Global.log_level": "error"}))
+    r = _PP[0](np.array(img.convert("RGB")))
+    if r.txts is None:
+        return ""
+    items = []
+    for box, txt in zip(r.boxes, r.txts):
+        ys = [p[1] for p in box]
+        items.append(((min(ys) + max(ys)) / 2, min(p[0] for p in box), max(ys) - min(ys), txt))
+    items.sort()
+    lines = []
+    for yc, x, h, txt in items:
+        if lines and abs(yc - lines[-1]["y"]) < 0.5 * max(h, lines[-1]["h"]):
+            lines[-1]["parts"].append((x, txt))
+        else:
+            lines.append({"y": yc, "h": h, "parts": [(x, txt)]})
+    return "\n".join(" ".join(t for _, t in sorted(ln["parts"])) for ln in lines)
 
 
 def parse_line(line):
@@ -184,28 +213,80 @@ def has_header(text, phrase):
     return fuzz.partial_ratio(phrase, text) >= 85
 
 
+def classify(text):
+    low = text.lower()
+    if has_header(low[:300], "наименование работ"):
+        return "vor"
+    if any(has_header(low[:600], k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
+        return "so"
+    return None
+
+
+def extract(text, kind, i):
+    res = {"materials": [], "works": [], "needed": []}
+    if kind == "vor":
+        for k, name, u, q, _ in parse_page(text):
+            res["needed" if k == "needed" else "works"].append(
+                {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
+    elif kind == "so":
+        for k, name, u, q, before in parse_page(text):
+            m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
+            if m:
+                pos, nm = m.group(1), m.group(2)
+            else:  # продолжение многострочного наименования
+                pos, nm = "", (before + " " + name).strip()
+            res["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
+    return res
+
+
+def same_row(a, b):
+    from rapidfuzz import fuzz
+    if a["unit"] != b["unit"] or abs(a["qty"] - b["qty"]) > 1e-9:
+        return 0
+    na, nb = (x["name"].lower().translate(LAT2CYR) for x in (a, b))
+    r = fuzz.token_set_ratio(na, nb)
+    return r if r >= 60 else 0
+
+
+def vote(lists, need=2):
+    """Строки нескольких моделей → строки, которые подтвердили не меньше need моделей."""
+    clusters = []
+    for e, rows in enumerate(lists):
+        for row in rows:
+            best, best_r = None, 0
+            for c in clusters:
+                if e in c:
+                    continue
+                r = max(same_row(row, x) for x in c.values())
+                if r > best_r:
+                    best, best_r = c, r
+            if best is None:
+                clusters.append({e: row})
+            else:
+                best[e] = row
+    out = []
+    for c in clusters:
+        if len(c) >= need:
+            out.append(c[max(c)])  # вариант модели с большим номером: PP-OCR > best > fast
+    return out
+
+
 def main(pdf_path, out_path):
     doc = pymupdf.open(pdf_path)
     result = {"materials": [], "works": [], "needed": []}
     for i, page in enumerate(doc, start=1):
-        text = ocr(remove_lines(orient(render(page))))
-        low = text.lower()
-        head = low[:600]
-        if has_header(low[:300], "наименование работ"):
-            for kind, name, u, q, _ in parse_page(text):
-                key = "needed" if kind == "needed" else "works"
-                result[key].append({"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
-        elif any(has_header(head, k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
-            for kind, name, u, q, before in parse_page(text):
-                m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
-                if m:
-                    pos, nm = m.group(1), m.group(2)
-                else:  # продолжение многострочного наименования
-                    pos, nm = "", (before + " " + name).strip()
-                result["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
+        img = orient(render(page))
+        clean = remove_lines(img)
+        t_fast = ocr(clean, TESS_FAST)
+        kind = classify(t_fast)
+        if kind is None:
+            continue
+        texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
+        per_engine = [extract(t, kind, i) for t in texts]
+        for cat in result:
+            result[cat] += vote([r[cat] for r in per_engine])
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
-
 
 if __name__ == "__main__":
     main(sys.argv[1], sys.argv[2])
