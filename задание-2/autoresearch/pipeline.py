@@ -135,11 +135,23 @@ def is_caps_header(name):
     return len(letters) >= 6 and sum(c.isupper() for c in letters) / len(letters) > 0.8
 
 
+STAMP_WORDS = ("изм", "подпись", "подп", "дата", "разработал", "проверил", "н.контр", "№док", "лист")
+CIPHER_RE = re.compile(r"\b\d{2,}-\d{2,}-[А-ЯЁA-Z]{2,}")
+
+
+def is_stamp(line):
+    """Строка основной надписи по ГОСТ: шифр документа или 2+ слова граф штампа."""
+    low = line.lower()
+    return bool(CIPHER_RE.search(line)) or sum(w in low for w in STAMP_WORDS) >= 2
+
+
 def parse_page(text):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
     out, needed, pending = [], False, []
     for line in text.splitlines():
         low = line.lower()
+        if is_stamp(line):
+            break  # основная надпись (штамп): таблица закончилась
         if "наименован" in low:
             continue  # шапка таблицы
         if "потребн" in low or re.search(r"кол-?[вb6][о0o]", low):
