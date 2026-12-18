@@ -129,22 +129,37 @@ def parse_line(line):
     return []
 
 
+def is_caps_header(name):
+    """Заголовок раздела спецификации пишется капсом: «2. САНИТАРНО-...»."""
+    letters = re.findall(r"[а-яёА-ЯЁ]", name)
+    return len(letters) >= 6 and sum(c.isupper() for c in letters) / len(letters) > 0.8
+
+
 def parse_page(text):
-    """Строки страницы: (вид, имя, единица, количество); вид — rows или needed."""
-    out, needed = [], False
+    """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
+    out, needed, pending = [], False, []
     for line in text.splitlines():
         low = line.lower()
-        if "потребн" in low:
+        if "наименован" in low:
+            continue  # шапка таблицы
+        if "потребн" in low or re.search(r"кол-?[вb6][о0o]", low):
             needed = True
+            pending = []
             continue
         rows = parse_line(line)
         if not rows:
             words = re.findall(r"[А-ЯЁ][а-яё]{4,}", line)
             if needed and words and not line.strip().startswith(("-", "–")):
                 needed = False
+            txt = clean_name(line.split())
+            if txt:
+                pending.append(txt)
             continue
         for name, u, q in rows:
-            out.append(("needed" if needed else "rows", name, u, q))
+            if is_caps_header(name):
+                continue
+            out.append(("needed" if needed else "rows", name, u, q, " ".join(pending)))
+        pending = []
     return out
 
 
@@ -154,14 +169,18 @@ def main(pdf_path, out_path):
     for i, page in enumerate(doc, start=1):
         text = ocr(remove_lines(orient(render(page))))
         low = text.lower()
-        if "наименование работ" in low:
-            for kind, name, u, q in parse_page(text):
+        head = low[:600]
+        if "наименование работ" in low and re.search(r"кол-?[вb6]", head):
+            for kind, name, u, q, _ in parse_page(text):
                 key = "needed" if kind == "needed" else "works"
                 result[key].append({"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
-        elif "техническая характеристика" in low or "спецификация" in low:
-            for kind, name, u, q in parse_page(text):
+        elif any(k in head for k in ("техническ", "поставщик", "опросного", "код продукц")):
+            for kind, name, u, q, before in parse_page(text):
                 m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
-                pos, nm = (m.group(1), m.group(2)) if m else ("", name)
+                if m:
+                    pos, nm = m.group(1), m.group(2)
+                else:  # продолжение многострочного наименования
+                    pos, nm = "", (before + " " + name).strip()
                 result["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
