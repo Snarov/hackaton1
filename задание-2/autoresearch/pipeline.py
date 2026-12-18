@@ -213,6 +213,63 @@ def has_header(text, phrase):
     return fuzz.partial_ratio(phrase, text) >= 85
 
 
+# Словарь русского языка (pymorphy3, OpenCorpora): все словоформы
+_MORPH = []
+ITALIC = {"a": "а", "b": "в", "c": "с", "d": "б", "e": "е", "g": "д", "h": "н", "k": "к", "m": "т", "n": "п",
+          "o": "о", "p": "р", "r": "г", "t": "т", "u": "и", "x": "х", "y": "у", "3": "з", "6": "б"}
+CONFUSE = [("б", "в"), ("в", "б"), ("д", "б"), ("б", "д"), ("ч", "у"), ("п", "т"), ("т", "п"), ("и", "н"),
+           ("н", "и"), ("ш", "щ"), ("з", "э"), ("е", "с"), ("с", "е"), ("ы", "ь"), ("а", "о"), ("о", "а"),
+           ("г", "т"), ("т", "г"), ("л", "п"), ("п", "л"), ("к", "х"), ("р", "п"), ("н", "п"), ("е", "ё")]
+
+
+def known(word):
+    if not _MORPH:
+        import pymorphy3
+        _MORPH.append(pymorphy3.MorphAnalyzer(lang="ru"))
+    return _MORPH[0].word_is_known(word)
+
+
+def fix_word(tok):
+    """Исправляет слово, которого нет в русском языке. Марки, аббревиатуры и короткое не трогает."""
+    m = re.match(r"^([^\w]*)([\w]+)([^\w]*)$", tok)
+    if not m:
+        return tok
+    pre, w, post = m.groups()
+    if len(w) < 4 or (w.isupper() and len(w) <= 6) or sum(c.isdigit() for c in w) > 1 or "_" in w:
+        return tok
+    low = w.lower()
+    if not re.search(r"[а-яё]", low) and not re.fullmatch(r"[a-z36]+", low):
+        return tok
+    if re.fullmatch(r"[а-яё]+", low) and known(low):
+        return tok
+    cand = "".join(ITALIC.get(c, c) for c in low)
+    if not re.fullmatch(r"[а-яё]+", cand):
+        return tok
+    best = cand if known(cand) else None
+    if best is None:
+        for i, c in enumerate(cand):
+            for a, b in CONFUSE:
+                if c == a and known(cand[:i] + b + cand[i + 1:]):
+                    best = cand[:i] + b + cand[i + 1:]
+                    break
+            if best:
+                break
+    if best is None:
+        return tok
+    if w[:1].isupper():
+        best = best[:1].upper() + best[1:]
+    return pre + best + post
+
+
+def fix_text(text):
+    return "\n".join(" ".join(fix_word(t) for t in line.split()) for line in text.splitlines())
+
+
+def known_share(name):
+    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{3,}", name)]
+    return sum(known(w) for w in words) / len(words) if words else 0.0
+
+
 def classify(text):
     low = text.lower()
     if has_header(low[:300], "наименование работ"):
@@ -267,7 +324,7 @@ def vote(lists, need=2):
     out = []
     for c in clusters:
         if len(c) >= need:
-            out.append(c[max(c)])  # вариант модели с большим номером: PP-OCR > best > fast
+            out.append(max(c.values(), key=lambda r: (known_share(r["name"]), len(r["name"]))))  # больше слов из словаря
     return out
 
 
@@ -278,11 +335,11 @@ def main(pdf_path, out_path):
         img = orient(render(page))
         clean = remove_lines(img)
         t_fast = ocr(clean, TESS_FAST)
-        kind = classify(t_fast)
+        kind = classify(fix_text(t_fast))
         if kind is None:
             continue
         texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
-        per_engine = [extract(t, kind, i) for t in texts]
+        per_engine = [extract(fix_text(t), kind, i) for t in texts]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     with open(out_path, "w", encoding="utf-8") as f:
