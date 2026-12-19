@@ -264,17 +264,28 @@ def page_tables(img, fixed, kind, i):
 
 def band_names(res, lines, bands, ncol):
     """Наименование работы — весь текст графы «Наименование» её строки таблицы (между линейками):
-    многострочное наименование стоит и выше, и ниже строки текста с количеством."""
+    многострочное наименование стоит и выше, и ниже строки текста с количеством.
+
+    Только если строка таблицы ограничена линейками с обеих сторон, в ней одно количество
+    и новое наименование содержит слова прежнего: иначе полоса могла захватить несколько
+    работ, заголовок раздела или текст под таблицей.
+    """
     names = {}
     for line in lines:
         for t in line:
             if t.y is not None and ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]:
                 names.setdefault(bisect.bisect(bands, t.y), []).append(t.text)
-    for rows in res.values():
-        for r in rows:
-            name = clean_name(names.get(bisect.bisect(bands, r["y"]), [])) if r.get("y") is not None else ""
-            if name:
-                r["name"] = name
+    band = lambda r: bisect.bisect(bands, r["y"]) if r.get("y") is not None else None
+    count = {}
+    for r in res["works"]:
+        count.setdefault(band(r), set()).add(r["y"])  # двойное значение «8/2» — одно количество
+    for r in res["works"]:
+        b = band(r)
+        if b is None or not 0 < b < len(bands) or len(count[b]) > 1:
+            continue
+        name = clean_name(names.get(b, []))
+        if name and set(r["name"].split()) <= set(name.split()):
+            r["name"] = name
     return res
 
 
