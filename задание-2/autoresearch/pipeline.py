@@ -111,8 +111,18 @@ def remove_lines(img):
     v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, a.shape[0] // 30)))
     lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((3, 3), np.uint8))
     text = cv2.bitwise_and(bw, cv2.bitwise_not(lines))
-    text = cv2.medianBlur(text, 3)  # шум скана: одиночные точки уходят, штрихи шире 2 px остаются
+    if speck_share(bw) > 0.5:
+        # шумный скан (большинство пятен — точки в 1–2 px, а не части знаков): медиана 3×3 убирает
+        # точки и оставляет штрихи; на чистом листе не нужна — там она подъедает тонкие знаки
+        text = cv2.medianBlur(text, 3)
     return Image.fromarray(255 - text)
+
+
+def speck_share(bw):
+    """Доля связных пятен бинарного листа размером 1–2 px."""
+    _, _, stats, _ = cv2.connectedComponentsWithStats(bw, connectivity=8)
+    areas = stats[1:, cv2.CC_STAT_AREA]
+    return float((areas <= 2).mean()) if len(areas) else 0.0
 
 
 def column_edges(img):
