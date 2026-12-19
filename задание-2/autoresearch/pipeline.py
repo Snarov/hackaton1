@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+from collections import namedtuple
 
 import cv2
 import numpy as np
@@ -111,11 +112,30 @@ def remove_lines(img):
 TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast") + "/"
 _PP = []
 
+# Слово OCR: текст, уверенность модели (0–1, у каждой модели своя шкала), края по x в долях ширины листа
+Tok = namedtuple("Tok", "text conf x0 x1")
+
+
+def as_text(lines):
+    return "\n".join(" ".join(t.text for t in line) for line in lines)
+
 
 def ocr(img, path=None):
+    """Tesseract: строки из слов с уверенностью и положением."""
+    level = tesserocr.RIL.WORD
+    lines, w = [], img.width
     with tesserocr.PyTessBaseAPI(path=path or TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
         api.SetImage(img)
-        return api.GetUTF8Text()
+        api.Recognize()
+        for it in tesserocr.iterate_level(api.GetIterator(), level):
+            text = it.GetUTF8Text(level)
+            if not text or not text.strip():
+                continue
+            if it.IsAtBeginningOf(tesserocr.RIL.TEXTLINE) or not lines:
+                lines.append([])
+            x0, _, x1, _ = it.BoundingBox(level)
+            lines[-1].append(Tok(text.strip(), it.Confidence(level) / 100, x0 / w, x1 / w))
+    return lines
 
 
 def ocr_pp(img):
@@ -128,19 +148,28 @@ def ocr_pp(img):
             "Global.log_level": "error"}))
     r = _PP[0](np.array(img.convert("RGB")))
     if r.txts is None:
-        return ""
-    items = []
-    for box, txt in zip(r.boxes, r.txts):
-        ys = [p[1] for p in box]
-        items.append(((min(ys) + max(ys)) / 2, min(p[0] for p in box), max(ys) - min(ys), txt))
+        return []
+    items, w = [], img.width
+    for box, txt, score in zip(r.boxes, r.txts, r.scores):
+        ys, xs = [float(p[1]) for p in box], [float(p[0]) for p in box]
+        items.append(((min(ys) + max(ys)) / 2, min(xs), max(xs), max(ys) - min(ys), txt, float(score)))
     items.sort()
     lines = []
-    for yc, x, h, txt in items:
+    for yc, x0, x1, h, txt, score in items:
         if lines and abs(yc - lines[-1]["y"]) < 0.5 * max(h, lines[-1]["h"]):
-            lines[-1]["parts"].append((x, txt))
+            lines[-1]["parts"].append((x0, x1, txt, score))
         else:
-            lines.append({"y": yc, "h": h, "parts": [(x, txt)]})
-    return "\n".join(" ".join(t for _, t in sorted(ln["parts"])) for ln in lines)
+            lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score)]})
+    out = []
+    for ln in lines:
+        toks = []
+        for x0, x1, txt, score in sorted(ln["parts"]):
+            n = max(len(txt), 1)  # положение слова внутри фрагмента — по доле символов
+            for m in re.finditer(r"\S+", txt):
+                toks.append(Tok(m.group(), score, (x0 + (x1 - x0) * m.start() / n) / w,
+                                (x0 + (x1 - x0) * m.end() / n) / w))
+        out.append(toks)
+    return out
 
 
 # Работы, которые по ГЭСН измеряются площадью: планировка, покрытия, укладка, посев, окраска
@@ -153,13 +182,13 @@ def resolve_unit(name, u):
     return "м2" if AREA_WORK.search(name) else "м3"
 
 
-def parse_line(line):
-    return _parse_line(line)
+def parse_line(words):
+    """Строка таблицы (слова Tok) → список (имя, единица, количество, слово количества)."""
+    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words])]
 
 
-def _parse_line(line):
-    """Строка таблицы → список (имя, единица, количество). Пустой список — не строка с объёмом."""
-    toks = line.split()
+def _parse_tokens(toks):
+    """Строка таблицы → список (имя, единица, количество, номер слова количества). Пусто — не строка с объёмом."""
     for k in range(len(toks) - 1, 0, -1):
         dm = DOUBLE_RE.match(toks[k].strip(NOISE))
         q = to_num(toks[k])
@@ -170,7 +199,7 @@ def _parse_line(line):
         if dm and k >= 2 and unit_of(toks[k - 2]) and unit_of(toks[k - 1]) and "/" not in toks[k - 2] + toks[k - 1]:
             # двойное значение при двойной единице без «/» («шт. м² 8/2»: слэш потерян при OCR)
             name, units = clean_name(toks[:k - 2]), (unit_of(toks[k - 2]), unit_of(toks[k - 1]))
-            return [(name, uu, float(v.replace(",", "."))) for uu, v in zip(units, dm.groups()) if v not in "-–"]
+            return [(name, uu, float(v.replace(",", ".")), k) for uu, v in zip(units, dm.groups()) if v not in "-–"]
         for w in (2, 1):
             if k - w < 0:
                 continue
@@ -179,10 +208,10 @@ def _parse_line(line):
                 name = clean_name(toks[:k - w])
                 if dm and "/" in u:
                     units, vals = u.split("/"), dm.groups()
-                    return [(name, uu, float(v.replace(",", "."))) for uu, v in zip(units, vals) if v not in "-–"]
+                    return [(name, uu, float(v.replace(",", ".")), k) for uu, v in zip(units, vals) if v not in "-–"]
                 if dm:
-                    return [(name, u, float(v.replace(",", "."))) for v in dm.groups() if v not in "-–"]
-                return [(name, u, q)]
+                    return [(name, u, float(v.replace(",", ".")), k) for v in dm.groups() if v not in "-–"]
+                return [(name, u, q, k)]
         return []
     return []
 
@@ -218,10 +247,11 @@ def is_column_numbers(line):
     return expected > 4  # хотя бы 1-2-3-4 по порядку: в формах 6–9 граф, OCR может потерять часть номеров
 
 
-def parse_page(text):
-    """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
+def parse_page(lines):
+    """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества)."""
     out, needed, pending = [], False, []
-    for line in text.splitlines():
+    for words in lines:
+        line = " ".join(t.text for t in words)
         low = line.lower()
         if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
             pending = []
@@ -232,7 +262,7 @@ def parse_page(text):
             needed = True
             pending = []
             continue
-        rows = parse_line(line)
+        rows = parse_line(words)
         if not rows:
             words = re.findall(r"[А-ЯЁ][а-яё]{4,}", line)
             if needed and words and not line.strip().startswith(("-", "–")):
@@ -243,10 +273,10 @@ def parse_page(text):
             elif txt:
                 pending.append(txt)
             continue
-        for name, u, q in rows:
+        for name, u, q, qt in rows:
             if is_caps_header(name):
                 continue
-            out.append(("needed" if needed else "rows", name, u, q, " ".join(pending)))
+            out.append(("needed" if needed else "rows", name, u, q, " ".join(pending), qt))
         pending = []
     return out
 
@@ -305,8 +335,8 @@ def fix_word(tok):
     return pre + best + post
 
 
-def fix_text(text):
-    return "\n".join(" ".join(fix_word(t) for t in line.split()) for line in text.splitlines())
+def fix_text(lines):
+    return [[t._replace(text=fix_word(t.text)) for t in line] for line in lines]
 
 
 def known_share(name):
@@ -323,20 +353,22 @@ def classify(text):
     return None
 
 
-def extract(text, kind, i):
+def extract(lines, kind, i):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
-        for k, name, u, q, _ in parse_page(text):
+        for k, name, u, q, _, qt in parse_page(lines):
             res["needed" if k == "needed" else "works"].append(
-                {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
+                {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
+                 "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before in parse_page(text):
+        for k, name, u, q, before, qt in parse_page(lines):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
             else:  # продолжение многострочного наименования
                 pos, nm = "", (before + " " + name).strip()
-            res["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
+            res["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i,
+                                     "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     return res
 
 
@@ -393,13 +425,21 @@ def vote(lists, need=2, solo_known=0.75):
     """Строки нескольких моделей → итог.
 
     Группа — строки разных моделей на одном месте страницы (выравнивание по порядку).
-    Количество, которое подтвердили need моделей, принимается. Строка одной модели
-    принимается, если её наименование почти целиком из словаря и другие модели
-    не дают для неё другого количества.
+    Количество, которое подтвердили need моделей, принимается. Если модели разошлись
+    и большинства нет, берётся количество той модели, которая в нём относительно
+    увереннее: шкалы уверенности у моделей разные, поэтому сравнивается ранг слова
+    среди количеств той же модели на странице. Строка одной модели принимается,
+    если её наименование почти целиком из словаря.
     """
     groups = []
     for e, rows in enumerate(lists):
         groups = align(groups, rows, e)
+    confs = [sorted(r.get("conf", 0) for r in rows) for rows in lists]
+
+    def rank(e, r):  # доля количеств модели e на странице, прочитанных менее уверенно
+        c, cs = r.get("conf", 0), confs[e]
+        return (sum(x < c for x in cs) + 0.5 * sum(x == c for x in cs)) / len(cs)
+
     out = []
     for g in groups:
         rows = list(g.values())
@@ -414,6 +454,11 @@ def vote(lists, need=2, solo_known=0.75):
         if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
             best = pick(agree)
             out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=agree[0]["qty"]))
+        elif len(rows) >= need:
+            ranked = sorted(((rank(e, r), r) for e, r in g.items()), key=lambda t: t[0], reverse=True)
+            if ranked[0][0] > ranked[1][0]:
+                top = ranked[0][1]
+                out.append(dict(pick(rows), unit=pick_unit([r["unit"] for r in rows], top["name"]), qty=top["qty"]))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
             out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"])))
     return out
@@ -447,7 +492,7 @@ def main(pdf_path, out_path):
         img = orient(render(page))
         clean = remove_lines(img)
         t_fast = ocr(clean, TESS_FAST)
-        kind = classify(fix_text(t_fast))
+        kind = classify(as_text(fix_text(t_fast)))
         if kind is None:
             continue
         texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
