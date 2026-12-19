@@ -2,9 +2,9 @@
 
   ~/.cache/tender-autoresearch/venv/bin/python задание-2/mask_pdf.py ВХОД.pdf ВЫХОД.pdf [--extra правки.json] [--preview ПАПКА]
 
-Пиксели закрашиваются в самом изображении страницы (а не накладкой поверх), поэтому под маской ничего не
-остаётся. Размер страниц и разрешение скана сохраняются; страница пишется без потерь (PNG), чтобы вне масок
-пиксели совпадали с исходным сканом и распознавание не менялось. Что закрашивается:
+Маски накладываются вымарыванием PyMuPDF (redaction): под прямоугольником удаляются текст, векторная
+графика и пиксели встроенных картинок, так что под маской ничего не остаётся. Остальное — скан, вектор,
+текстовый слой — не трогается, поэтому распознавание вне масок не меняется. Области ищутся по растру листа. Что закрашивается:
   1. подписи и печати синими чернилами — по цвету (скан цветной), пятна от 7×7 мм;
   2. графы «Фамилия» и «Подпись» основной надписи (ГОСТ 21.101): строки «Разраб.», «Пров.», «Н.контр.», «ГИП»…
      находятся по OCR, графы стоят на 17–52 мм правее начала подписи роли; подписи ролей, даты и шифр остаются;
@@ -170,59 +170,66 @@ def stamp_masks(ws: list, mm: float, height: int) -> tuple[list, set, set]:
     return rects, names, orgs
 
 
+def to_page(rect, deg: int, size: tuple, scale: float) -> pymupdf.Rect:
+    """Прямоугольник в пикселях развёрнутого растра → координаты страницы PDF (пункты)."""
+    w, h = size  # размер растра до разворота
+    x0, y0, x1, y1 = rect
+    pts = [(x0, y0), (x1, y1)]
+    if deg == 90:  # PIL rotate(90) — против часовой: (x, y) → (y, w - x)
+        pts = [(w - y, x) for x, y in pts]
+    elif deg == 270:
+        pts = [(y, h - x) for x, y in pts]
+    elif deg == 180:
+        pts = [(w - x, h - y) for x, y in pts]
+    xs, ys = [x for x, _ in pts], [y for _, y in pts]
+    return pymupdf.Rect(min(xs) * scale, min(ys) * scale, max(xs) * scale, max(ys) * scale)
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("src")
     p.add_argument("dst")
-    p.add_argument("--extra", help="ручные правки: JSON {страница: [[x0,y0,x1,y1], ...]} в долях листа")
+    p.add_argument("--extra", help="ручные правки: JSON {страница: [[x0,y0,x1,y1], ...]} в долях развёрнутого листа")
     p.add_argument("--preview", help="папка для уменьшенных страниц с обводкой масок")
     p.add_argument("--color", default="0,0,0", help="цвет заливки R,G,B")
     a = p.parse_args()
     extra = json.loads(Path(a.extra).read_text(encoding="utf-8")) if a.extra else {}
-    color = tuple(int(c) for c in a.color.split(","))
+    fill = tuple(int(c) / 255 for c in a.color.split(","))
     doc = pymupdf.open(a.src)
     pages = []
     for i, page in enumerate(doc, start=1):
-        img = page_image(doc, page)
-        deg = orientation(img.convert("L"))
-        img = img.rotate(deg, expand=True) if deg else img
-        mm = img.width / (page.rect.width if deg in (0, 180) else page.rect.height) * 72 / 25.4
+        raw = page_image(doc, page)
+        deg = orientation(raw.convert("L"))
+        img = raw.rotate(deg, expand=True) if deg else raw
+        mm = raw.width / page.rect.width * 72 / 25.4
         ws = words(img.convert("L"))
         rects, names, orgs = stamp_masks(ws, mm, img.height)
-        pages.append((page, img, deg, mm, ws, rects + blue_ink(np.array(img), mm)))
-        known = names | orgs
-        print(f"стр. {i}: поворот {deg}, масок {len(rects)}, фамилии {sorted(names)}, организации {sorted(orgs)}")
-        pages[-1] = pages[-1] + (known,)
+        rects += blue_ink(np.array(img), mm)
+        print(f"стр. {i}: поворот {deg}, масок {len(rects)}, фамилии {sorted(names)}, организации {sorted(orgs)}", flush=True)
+        pages.append((raw.size, img, deg, mm, ws, rects, names | orgs))
     known = set().union(*(pg[6] for pg in pages))
-    out = pymupdf.open()
-    for i, (page, img, deg, mm, ws, rects, _) in enumerate(pages, start=1):
+    for i, (size, img, deg, mm, ws, rects, _) in enumerate(pages, start=1):
+        page = doc[i - 1]
         for t, x0, y0, x1, y1, _ in ws:  # фамилии и названия везде в комплекте (с поправкой на искажения OCR)
             n = norm(t)
             if len(n) >= 5 and any(fuzz.ratio(n, k) >= 80 for k in known):
                 rects.append((int(x0 - mm), int(y0 - mm), int(x1 + mm), int(y1 + mm)))
         for fx0, fy0, fx1, fy1 in extra.get(str(i), []):
             rects.append((int(fx0 * img.width), int(fy0 * img.height), int(fx1 * img.width), int(fy1 * img.height)))
-        if not rects:  # без масок — исходная страница как есть, байт в байт
-            out.insert_pdf(doc, from_page=i - 1, to_page=i - 1)
-            print(f"стр. {i}: без изменений")
-            continue
-        a_img = np.array(img)
-        for x0, y0, x1, y1 in rects:
-            a_img[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = color
-        done = Image.fromarray(a_img)
-        if a.preview:
+        if a.preview and rects:
             Path(a.preview).mkdir(parents=True, exist_ok=True)
             pv = np.array(img).copy()
             for x0, y0, x1, y1 in rects:
                 cv2.rectangle(pv, (x0, y0), (x1, y1), (255, 0, 0), 6)
             Image.fromarray(pv).resize((img.width // 3, img.height // 3)).save(f"{a.preview}/p{i}.jpg", quality=80)
-        done = done.rotate(-deg, expand=True) if deg else done
-        buf = io.BytesIO()
-        done.save(buf, "PNG", optimize=True)  # без потерь: вне масок пиксели — ровно исходный скан
-        np_ = out.new_page(width=page.rect.width, height=page.rect.height)
-        np_.insert_image(np_.rect, stream=buf.getvalue())
-        print(f"стр. {i}: закрашено областей {len(rects)}")
-    out.save(a.dst, garbage=4, deflate=True)
+        scale = page.rect.width / size[0]
+        for r in rects:  # вымарывание: под прямоугольником удаляются текст, векторная графика и пиксели картинок
+            page.add_redact_annot(to_page(r, deg, size, scale) * page.derotation_matrix, fill=fill)
+        if rects:
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                                  graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED)
+        print(f"стр. {i}: закрашено областей {len(rects)}", flush=True)
+    doc.save(a.dst, garbage=4, deflate=True)
     print(f"-> {a.dst}")
 
 
