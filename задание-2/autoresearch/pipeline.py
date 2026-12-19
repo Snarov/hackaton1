@@ -198,6 +198,11 @@ _PP = []
 Tok = namedtuple("Tok", "text conf x0 x1")
 
 
+class Lines(list):
+    """Строки слов OCR; vertical — доля вертикальных фрагментов текста (признак неверного поворота листа)."""
+    vertical = 0.0
+
+
 def as_text(lines):
     return "\n".join(" ".join(t.text for t in line) for line in lines)
 
@@ -230,8 +235,10 @@ def ocr_pp(img):
             "Global.log_level": "error"}))
     r = _PP[0](np.array(img.convert("RGB")))
     if r.txts is None:
-        return []
+        return Lines()
     items, w = [], img.width
+    long_boxes = [(max(p[0] for p in b) - min(p[0] for p in b), max(p[1] for p in b) - min(p[1] for p in b))
+                  for b, t in zip(r.boxes, r.txts) if len(t.strip()) >= 3]  # одна цифра — узкая рамка и в строке
     for box, txt, score in zip(r.boxes, r.txts, r.scores):
         ys, xs = [float(p[1]) for p in box], [float(p[0]) for p in box]
         items.append(((min(ys) + max(ys)) / 2, min(xs), max(xs), max(ys) - min(ys), txt, float(score)))
@@ -242,7 +249,8 @@ def ocr_pp(img):
             lines[-1]["parts"].append((x0, x1, txt, score))
         else:
             lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score)]})
-    out = []
+    out = Lines()
+    out.vertical = sum(h > w_ for w_, h in long_boxes) / len(long_boxes) if long_boxes else 0.0
     for ln in lines:
         toks = []
         for x0, x1, txt, score in sorted(ln["parts"]):
@@ -649,6 +657,16 @@ def main(pdf_path, out_path):
             # из остальных — PP-OCR сам уменьшает большой лист, на чертеже это секунды
             t_pp = ocr_pp(img)
             kind = classify(as_text(fix_text(t_pp)))
+            if kind is None and t_pp.vertical > 0.5:
+                # большая часть строк текста вертикальна: поворот листа по OSD неверен
+                for deg in (90, 270):
+                    t2 = ocr_pp(img.rotate(deg, expand=True))
+                    kind = classify(as_text(fix_text(t2)))
+                    if kind:
+                        img, t_pp = img.rotate(deg, expand=True), t2
+                        clean = remove_lines(img)
+                        t_fast = ocr(clean, TESS_FAST)
+                        break
             if kind is None:
                 continue
         texts = [t_fast, ocr(clean, TESSDATA), t_pp or ocr_pp(img)]  # порядок моделей — как в ENGINES
