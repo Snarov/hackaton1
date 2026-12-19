@@ -1,0 +1,12 @@
+# Окружение цикла autoresearch (Python 3.13). Ставится в ~/.cache/tender-autoresearch/venv.
+# tesserocr ставится колесом manylinux со встроенным Tesseract 5.5: системный tesseract не нужен.
+pymupdf==2.3
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
+pillow==13.0.0
+tesserocr==2.13.0
+RapidFuzz==4.0.1
+rapidocr==3.10.1
+onnxruntime==1.32.0
+pymorphy3==2.0.6
+pymorphy3-dicts-ru==2.4.417150.4580142
