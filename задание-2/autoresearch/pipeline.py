@@ -8,6 +8,7 @@
 page — номер страницы PDF, с 1.
 """
 
+import bisect
 import json
 import os
 import re
@@ -169,6 +170,88 @@ def header_column(engine_lines, edges, head):
     return None
 
 
+def row_bands(img, col):
+    """Границы строк таблицы (доли высоты): горизонтальные линейки поперёк графы col.
+
+    Линейка проходит через всю ячейку, а штрихи цифр и тире короче четверти её ширины.
+    """
+    a = np.array(img)
+    h, w = a.shape
+    x0, x1 = int(col[0] * w) + 3, int(col[1] * w) - 3  # без самих вертикальных линий графы
+    if x1 - x0 < 8:
+        return []
+    bw = cv2.adaptiveThreshold(a[:, x0:x1], 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    hl = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, ((x1 - x0) * 3 // 4, 1)))
+    ys, bands = np.where(hl.any(axis=1))[0], []
+    for y in ys:  # соседние ряды пикселей — одна линейка (толщина, перекос скана)
+        if bands and y - bands[-1][-1] <= 3:
+            bands[-1].append(y)
+        else:
+            bands.append([y])
+    return [float(np.mean(b)) / h for b in bands]
+
+
+def merge_cells(lines, bands, ucol, qcol):
+    """Ячейки «Ед. изм.» и «Кол-во» одной строки таблицы — в одну строку текста.
+
+    В многострочной строке таблицы единица и количество стоят посередине ячейки, и модель
+    может отнести их к разным строкам текста; длинное число в узкой графе переносится
+    («102,723» и ниже «5»). Строка таблицы — полоса между горизонтальными линейками.
+    Перенос — число с дробной частью, за которым в той же ячейке, строкой ниже, только цифры.
+    Единица и количество ставятся в строку текста, где начинается количество.
+    """
+    inq = lambda t: qcol[0] <= (t.x0 + t.x1) / 2 < qcol[1] and t.text.strip(NOISE + "-–—*")
+    inu = lambda t: ucol and ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1] and t.text.strip(NOISE + "-–—*")
+    cells = {}
+    for li, line in enumerate(lines):
+        for k, t in enumerate(line):
+            if inq(t) or inu(t):
+                cells.setdefault(bisect.bisect(bands, t.y), []).append((li, k, t))
+    out, moved = [list(line) for line in lines], set()
+    for toks in cells.values():
+        q = [(li, k, t) for li, k, t in toks if inq(t)]
+        u = [(li, k, t) for li, k, t in toks if not inq(t)]
+        if not q or len({li for li, _, _ in q + u}) == 1:
+            continue  # всё уже в одной строке текста
+        qt = [t.text.strip(NOISE) for _, _, t in q]
+        if (len(q) > 1 and len({li for li, _, _ in q}) == len(q) and re.fullmatch(r"\d+[.,]\d+", qt[0])
+                and all(re.fullmatch(r"\d+", x) for x in qt[1:])):
+            q = [(q[0][0], q[0][1], q[0][2]._replace(text="".join(qt), x1=max(t.x1 for _, _, t in q)))]
+            moved |= {(li, k) for li, k, _ in toks if inq(_)}
+        elif len(q) > 1:
+            continue  # в ячейке несколько чисел — не перенос, не трогаем
+        if len(u) > 1:
+            continue
+        target = q[0][0]
+        for li, k, t in q + u:
+            moved.add((li, k))
+            out[target].append(t)
+    res = []
+    for li, line in enumerate(out):
+        n = len(lines[li])
+        kept = [t for k, t in enumerate(line) if k >= n or (li, k) not in moved]
+        res.append(sorted(kept, key=lambda t: t.x0))
+    return res
+
+
+def page_tables(img, fixed, kind, i):
+    """Строки таблиц листа по моделям: графы по сетке и шапке, ячейки единицы и количества."""
+    edges = column_edges(img)
+    qcol = header_column(fixed, edges, QTY_HEAD)
+    mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
+    ncol = header_column(fixed, edges, NAME_HEAD)
+    if ncol and qcol and ncol[0] >= qcol[0]:
+        ncol = None  # наименование левее количества: слово шапки найдено неточно
+    if mcol and ncol and mcol[0] <= ncol[0]:
+        mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
+    if qcol:
+        left = [e for e in edges if e < qcol[0] - 1e-6]
+        bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
+        if bands:
+            fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
+    return table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
+
+
 def in_column(res, col):
     return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
 
@@ -211,7 +294,7 @@ TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast")
 _PP = []
 
 # Слово OCR: текст, уверенность модели (0–1, у каждой модели своя шкала), края по x в долях ширины листа
-Tok = namedtuple("Tok", "text conf x0 x1")
+Tok = namedtuple("Tok", "text conf x0 x1 y", defaults=(0.0,))  # x — доли ширины листа, y — середина слова в долях высоты
 
 
 class Lines(list):
@@ -226,7 +309,7 @@ def as_text(lines):
 def ocr(img, path=None):
     """Tesseract: строки из слов с уверенностью и положением."""
     level = tesserocr.RIL.WORD
-    lines, w = [], img.width
+    lines, w, h = [], img.width, img.height
     with tesserocr.PyTessBaseAPI(path=path or TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
         api.SetImage(img)
         api.Recognize()
@@ -236,8 +319,8 @@ def ocr(img, path=None):
             text = it.GetUTF8Text(level)
             if not text or not text.strip():
                 continue
-            x0, _, x1, _ = it.BoundingBox(level)
-            lines[-1].append(Tok(text.strip(), it.Confidence(level) / 100, x0 / w, x1 / w))
+            x0, y0, x1, y1 = it.BoundingBox(level)
+            lines[-1].append(Tok(text.strip(), it.Confidence(level) / 100, x0 / w, x1 / w, (y0 + y1) / 2 / h))
     return lines
 
 
@@ -262,19 +345,19 @@ def ocr_pp(img):
     lines = []
     for yc, x0, x1, h, txt, score in items:
         if lines and abs(yc - lines[-1]["y"]) < 0.5 * max(h, lines[-1]["h"]):
-            lines[-1]["parts"].append((x0, x1, txt, score))
+            lines[-1]["parts"].append((x0, x1, txt, score, yc))
         else:
-            lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score)]})
+            lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score, yc)]})
     out = Lines()
     # доля — по листу с текстом: на почти пустом листе пара боковых граф рамки ничего не значит
     out.vertical = sum(h > w_ for w_, h in long_boxes) / len(long_boxes) if len(long_boxes) >= 10 else 0.0
     for ln in lines:
         toks = []
-        for x0, x1, txt, score in sorted(ln["parts"]):
+        for x0, x1, txt, score, yc in sorted(ln["parts"]):
             n = max(len(txt), 1)  # положение слова внутри фрагмента — по доле символов
             for m in re.finditer(r"\S+", txt):
                 toks.append(Tok(m.group(), score, (x0 + (x1 - x0) * m.start() / n) / w,
-                                (x0 + (x1 - x0) * m.end() / n) / w))
+                                (x0 + (x1 - x0) * m.end() / n) / w, yc / img.height))
         out.append(toks)
     return out
 
@@ -765,16 +848,7 @@ def main(pdf_path, out_path):
             continue
         clean = remove_lines(img)
         texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
-        edges = column_edges(img)
-        fixed = [fix_text(t) for t in texts]
-        qcol = header_column(fixed, edges, QTY_HEAD)
-        mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
-        ncol = header_column(fixed, edges, NAME_HEAD)
-        if ncol and qcol and ncol[0] >= qcol[0]:
-            ncol = None  # наименование левее количества: слово шапки найдено неточно
-        if mcol and ncol and mcol[0] <= ncol[0]:
-            mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
-        per_engine = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
+        per_engine = page_tables(img, [fix_text(t) for t in texts], kind, i)
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
