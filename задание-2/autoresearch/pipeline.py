@@ -463,6 +463,9 @@ def parse_items(lines, right, mcol, ncol=None):
         rows = parse_line(words)
         in_name = [t.text for t in words if ncol is None or ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]]
         txt = clean_name(in_name) if ncol else rows[0][0] if rows else clean_name(in_name)
+        num = next((t.text for t in words if re.fullmatch(r"\d+(?:[.,]\d+)*\.?", t.text)), "") if pos else ""
+        if num and not txt.startswith(num):
+            txt = f"{num} {txt}"  # номер позиции из графы «Поз.» левее наименования
         if txt and is_caps_header(txt):
             emit()
             cur = None  # заголовок раздела не входит в наименование позиции
@@ -764,10 +767,10 @@ def main(pdf_path, out_path):
         qcol = header_column(fixed, edges, QTY_HEAD)
         mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
         ncol = header_column(fixed, edges, NAME_HEAD)
-        if mcol and ncol and mcol[0] <= ncol[0]:
-            mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
         if ncol and qcol and ncol[0] >= qcol[0]:
             ncol = None  # наименование левее количества: слово шапки найдено неточно
+        if mcol and ncol and mcol[0] <= ncol[0]:
+            mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
         per_engine = [table_rows(t, kind, i, edges, qcol, mcol, ncol if kind == "so" else None) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
