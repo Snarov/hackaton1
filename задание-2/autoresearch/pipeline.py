@@ -109,6 +109,41 @@ def remove_lines(img):
     return Image.fromarray(255 - text)
 
 
+def column_edges(img):
+    """Границы граф таблицы (доли ширины): вертикальные линии длиннее четверти листа.
+
+    Линии граф таблиц по ГОСТ 21.110 идут через большую часть листа, а линии
+    основной надписи (штампа) короче: штамп занимает около 55 мм из 297.
+    """
+    a = np.array(img)
+    h, w = a.shape
+    bw = cv2.adaptiveThreshold(a, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, h // 20)))
+    groups = []
+    for x in np.where(v.any(axis=0))[0]:  # соседние столбцы пикселей — одна линия (толщина, перекос скана)
+        if groups and x - groups[-1][-1] <= 3:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return [float(np.mean(g)) / w for g in groups if v[:, g].any(axis=1).sum() >= h / 4]
+
+
+def in_qty_column(res, edges):
+    """Оставляет строки, у которых количество стоит в той же графе, что у большинства строк листа.
+
+    Число в другой графе — не объём: например, номер километра в заголовке раздела
+    посреди графы наименования. Нет сетки или мало строк — фильтра нет.
+    """
+    xs = sorted(r["x"] for rows in res.values() for r in rows)
+    if len(xs) < 3:
+        return res
+    m = xs[len(xs) // 2]
+    lo, hi = [e for e in edges if e <= m], [e for e in edges if e > m]
+    if not lo or not hi:
+        return res
+    return {cat: [r for r in rows if lo[-1] <= r["x"] < hi[0]] for cat, rows in res.items()}
+
+
 TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast") + "/"
 _PP = []
 
@@ -496,7 +531,8 @@ def main(pdf_path, out_path):
         if kind is None:
             continue
         texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
-        per_engine = [extract(fix_text(t), kind, i) for t in texts]
+        edges = column_edges(img)
+        per_engine = [in_qty_column(extract(fix_text(t), kind, i), edges) for t in texts]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     with open(out_path, "w", encoding="utf-8") as f:
