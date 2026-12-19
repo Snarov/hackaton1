@@ -250,7 +250,8 @@ def ocr_pp(img):
         else:
             lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score)]})
     out = Lines()
-    out.vertical = sum(h > w_ for w_, h in long_boxes) / len(long_boxes) if long_boxes else 0.0
+    # доля — по листу с текстом: на почти пустом листе пара боковых граф рамки ничего не значит
+    out.vertical = sum(h > w_ for w_, h in long_boxes) / len(long_boxes) if len(long_boxes) >= 10 else 0.0
     for ln in lines:
         toks = []
         for x0, x1, txt, score in sorted(ln["parts"]):
@@ -662,13 +663,15 @@ def main(pdf_path, out_path):
             # из остальных — PP-OCR сам уменьшает большой лист, на чертеже это секунды
             t_pp = ocr_pp(img)
             kind = classify(as_text(fix_text(t_pp)))
-            if kind is None and t_pp.vertical > 0.5:
+            if t_pp.vertical > 0.5:
                 # большая часть строк текста вертикальна: поворот листа по OSD неверен
+                # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе)
                 for deg in (90, 270):
-                    t2 = ocr_pp(img.rotate(deg, expand=True))
-                    kind = classify(as_text(fix_text(t2)))
-                    if kind:
-                        img, t_pp = img.rotate(deg, expand=True), t2
+                    img2 = img.rotate(deg, expand=True)
+                    t2 = ocr_pp(img2)
+                    k2 = classify(as_text(fix_text(t2)))
+                    if k2:
+                        img, t_pp, kind = img2, t2, k2
                         clean = remove_lines(img)
                         t_fast = ocr(clean, TESS_FAST)
                         break
