@@ -182,7 +182,9 @@ def table_rows(lines, kind, i, edges, qcol, mcol=None, ncol=None):
     """
     major = in_qty_column(extract(lines, kind, i, mcol=mcol, ncol=ncol), edges)
     if qcol:
-        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol, ncol=ncol), qcol)
+        # графа единиц — слева от графы количества (ГОСТ 21.110, ведомости работ)
+        unit_left = max((e for e in edges if e < qcol[0] - 1e-6), default=None)
+        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol, ncol=ncol, unit_left=unit_left), qcol)
         if sum(map(len, res.values())) >= sum(map(len, major.values())):
             return res
     return major
@@ -286,12 +288,36 @@ def resolve_unit(name, u):
     return "м2" if AREA_WORK.search(name) else "м3"
 
 
-def parse_line(words):
-    """Строка таблицы (слова Tok) → список (имя, единица, количество, слово количества)."""
-    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words])]
+def parse_line(words, unit_left=None):
+    """Строка таблицы (слова Tok) → список (имя, единица, количество, слово количества).
+
+    unit_left — левая граница графы единиц: множитель единицы ГЭСН («100 м3») принимается,
+    только если стоит в этой графе, а не в наименовании («Светильник LED 100 шт»)."""
+    in_ucol = [unit_left is not None and (t.x0 + t.x1) / 2 >= unit_left for t in words]
+    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words], in_ucol)]
 
 
-def _parse_tokens(toks):
+MULT = ("10", "100", "1000")  # множители единиц измерения ГЭСН: 10 шт, 100 м2, 1000 м3
+
+
+def unit_multiplier(toks, k, in_ucol):
+    """Единица с множителем перед количеством toks[k]: (единица, индекс начала единицы) или None."""
+    if not in_ucol:
+        return None
+    if k >= 2 and toks[k - 2] in MULT and in_ucol[k - 2] and unit_of(toks[k - 1]):
+        return f"{toks[k - 2]} {unit_of(toks[k - 1])}", k - 2
+    m = re.match(r"^(10|100|1000)(\D.*)$", toks[k - 1]) if k >= 1 else None
+    if m and in_ucol[k - 1] and unit_of(m.group(2)):
+        return f"{m.group(1)} {unit_of(m.group(2))}", k - 1
+    return None
+
+
+def split_mult(u):
+    m = re.match(r"^(10|100|1000) (.+)$", u or "")
+    return (m.group(1) + " ", m.group(2)) if m else ("", u)
+
+
+def _parse_tokens(toks, in_ucol=None):
     """Строка таблицы → список (имя, единица, количество, номер слова количества). Пусто — не строка с объёмом."""
     for k in range(len(toks) - 1, 0, -1):
         dm = DOUBLE_RE.match(toks[k].strip(NOISE))
@@ -302,6 +328,9 @@ def _parse_tokens(toks):
             # двойное значение при двойной единице без «/» («шт. м² 8/2»: слэш потерян при OCR)
             name, units = clean_name(toks[:k - 2]), (unit_of(toks[k - 2]), unit_of(toks[k - 1]))
             return [(name, uu, float(v.replace(",", ".")), k) for uu, v in zip(units, dm.groups()) if v not in "-–"]
+        mult = None if dm else unit_multiplier(toks, k, in_ucol)
+        if mult:
+            return [(clean_name(toks[:mult[1]]), mult[0], q, k)]
         for w in (2, 1):
             if k - w < 0:
                 continue
@@ -381,7 +410,7 @@ def starts_item(txt, pos):
     return pos or (txt[:1].isalpha() and txt[:1].isupper())
 
 
-def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
+def parse_page(lines, right=None, mcol=None, items=False, ncol=None, unit_left=None):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
 
     Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
@@ -390,7 +419,7 @@ def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
     строке или в последней), см. parse_items.
     """
     if items:
-        return parse_items(lines, right, mcol, ncol)
+        return parse_items(lines, right, mcol, ncol, unit_left)
     out, needed, pending = [], False, []
     for words in lines:
         line = " ".join(t.text for t in words)
@@ -408,7 +437,7 @@ def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
             needed = True
             pending = []
             continue
-        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
+        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right], unit_left)
         line = " ".join(t.text for t in words)
         if not rows:
             # перечень «потребного количества» — перечисление, его элементы начинаются с тире
@@ -432,7 +461,7 @@ def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
     return out
 
 
-def parse_items(lines, right, mcol, ncol=None):
+def parse_items(lines, right, mcol, ncol=None, unit_left=None):
     """Позиции спецификации: первая строка — с номера позиции или с заглавной буквы, следующие
     строки со строчной (цифры, кавычки) — продолжение той же позиции, даже если в продолжении
     стоят единица и количество. Наименование — весь текст позиции из графы «Наименование»
@@ -460,7 +489,7 @@ def parse_items(lines, right, mcol, ncol=None):
         if is_stamp(line):
             break  # основная надпись (штамп): таблица закончилась
         words = [t for t in words if right is None or (t.x0 + t.x1) / 2 < right]  # масса, примечание — не имя
-        rows = parse_line(words)
+        rows = parse_line(words, unit_left)
         in_name = [t.text for t in words if ncol is None or ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]]
         txt = clean_name(in_name) if ncol else rows[0][0] if rows else clean_name(in_name)
         num = next((t.text for t in words if re.fullmatch(r"\d+(?:[.,]\d+)*\.?", t.text)), "") if pos else ""
@@ -571,15 +600,15 @@ def classify(text):
     return None
 
 
-def extract(lines, kind, i, right=None, mcol=None, ncol=None):
+def extract(lines, kind, i, right=None, mcol=None, ncol=None, unit_left=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
-        for k, name, u, q, _, qt, _ in parse_page(lines, right):
+        for k, name, u, q, _, qt, _ in parse_page(lines, right, unit_left=unit_left):
             res["needed" if k == "needed" else "works"].append(
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True, ncol=ncol):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True, ncol=ncol, unit_left=unit_left):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
@@ -720,7 +749,12 @@ def vote(lists, need=2, solo_known=0.75):
 
 
 def pick_unit(units, name):
-    """Единица группы. м² и м³, прочитанные явно, точнее «м?» (индекс не прочитан), а «м?» точнее «м»."""
+    """Единица группы. м² и м³, прочитанные явно, точнее «м?» (индекс не прочитан), а «м?» точнее «м».
+    Множитель ГЭСН («100 м3») — если его прочло большинство моделей группы."""
+    mults = [split_mult(u)[0] for u in units]
+    mult = max(sorted(set(mults)), key=mults.count)
+    if mult or any(mults):
+        return mult + pick_unit([split_mult(u)[1] for u in units], name)
     if all(unit_family(u) == "м" for u in units):
         idx = [u for u in units if u in ("м2", "м3")]
         if idx and idx.count("м2") != idx.count("м3"):
@@ -733,7 +767,8 @@ def pick_unit(units, name):
 
 
 def unit_family(u):
-    return "м" if u in ("м", "м2", "м3", "м?") else u
+    mult, base = split_mult(u)
+    return mult + ("м" if base in ("м", "м2", "м3", "м?") else base)
 
 
 def digits(q):
