@@ -78,25 +78,47 @@ def qty_equal(a, b):
 
 
 def match(pred, gold, key_name="name"):
-    """Жадное сопоставление: одинаковые страница, единица и количество, похожее наименование."""
-    pairs = []
+    """Сопоставление с наибольшим числом пар: одинаковые страница, единица и количество, похожее наименование.
+
+    Жадное сопоставление теряет пары, когда одно наименование входит в другое
+    («работа» и «работа + подпункт»): token_set_ratio даёт обоим 100, и жадный выбор
+    может отдать строку не той позиции. Поэтому сначала пары берутся жадно по похожести
+    (при равной token_set_ratio выше token_sort_ratio), затем увеличивающими путями
+    (алгоритм Куна) число пар доводится до наибольшего.
+    """
+    edges = {i: [] for i in range(len(pred))}
     for i, p in enumerate(pred):
         pu, pq, pp = norm_unit(p.get("unit")), to_float(p.get("qty")), p.get("page")
         pn = norm_text(p.get(key_name))
         for j, g in enumerate(gold):
             if pp != g["page"] or pu != norm_unit(g["unit"]) or not qty_equal(pq, float(g["qty"])):
                 continue
-            r = fuzz.token_set_ratio(pn, norm_text(g[key_name]))
+            gn = norm_text(g[key_name])
+            r = fuzz.token_set_ratio(pn, gn)
             if r >= NAME_MIN_RATIO:
-                pairs.append((r, i, j))
-    pairs.sort(reverse=True)
-    used_p, used_g, tp = set(), set(), []
-    for r, i, j in pairs:
-        if i in used_p or j in used_g:
-            continue
-        used_p.add(i)
-        used_g.add(j)
-        tp.append((i, j))
+                edges[i].append(((r, fuzz.token_sort_ratio(pn, gn)), j))
+    for i in edges:
+        edges[i].sort(reverse=True)
+    owner = {}  # gold j → pred i
+    for w, i, j in sorted(((w, i, j) for i in edges for w, j in edges[i]), reverse=True):
+        if j not in owner and i not in owner.values():
+            owner[j] = i
+
+    def augment(i, seen):
+        for _, j in edges[i]:
+            if j in seen:
+                continue
+            seen.add(j)
+            if j not in owner or augment(owner[j], seen):
+                owner[j] = i
+                return True
+        return False
+
+    for i in edges:
+        if i not in owner.values():
+            augment(i, set())
+    tp = sorted((i, j) for j, i in owner.items())
+    used_p, used_g = {i for i, _ in tp}, {j for _, j in tp}
     prec = len(tp) / len(pred) if pred else 0.0
     rec = len(tp) / len(gold) if gold else 0.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
