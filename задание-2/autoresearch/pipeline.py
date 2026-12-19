@@ -128,6 +128,47 @@ def column_edges(img):
     return [float(np.mean(g)) / w for g in groups if v[:, g].any(axis=1).sum() >= h / 4]
 
 
+QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
+
+
+def qty_column(engine_lines, edges):
+    """Графа количества по слову шапки «Кол-во» в любой модели.
+
+    Шапка стоит над телом таблицы, поэтому слово ищется только до первой строки
+    с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
+    """
+    for lines in engine_lines:
+        for line in lines:
+            if parse_line(line):
+                break
+            for t in line:
+                if QTY_HEAD.match(t.text.lower()):
+                    x = (t.x0 + t.x1) / 2
+                    lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
+                    if lo and hi:
+                        return lo[-1], hi[0]
+    return None
+
+
+def in_column(res, col):
+    return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
+
+
+def table_rows(lines, kind, i, edges, qcol):
+    """Строки таблицы одной модели: количество — только из графы «Кол-во».
+
+    Числа правее графы по шапке — масса, примечание — не принимаются за количество.
+    Графа по шапке принимается, если после этого в ней стоит количество хотя бы одной
+    строки (защита от ошибочно найденной шапки). Иначе графа — та, где количество
+    у большинства строк.
+    """
+    if qcol:
+        res = in_column(extract(lines, kind, i, right=qcol[1]), qcol)
+        if any(res.values()):
+            return res
+    return in_qty_column(extract(lines, kind, i), edges)
+
+
 def in_qty_column(res, edges):
     """Оставляет строки, у которых количество стоит в той же графе, что у большинства строк листа.
 
@@ -141,7 +182,7 @@ def in_qty_column(res, edges):
     lo, hi = [e for e in edges if e <= m], [e for e in edges if e > m]
     if not lo or not hi:
         return res
-    return {cat: [r for r in rows if lo[-1] <= r["x"] < hi[0]] for cat, rows in res.items()}
+    return in_column(res, (lo[-1], hi[0]))
 
 
 TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast") + "/"
@@ -279,7 +320,7 @@ def is_column_numbers(line):
     return expected > 4  # хотя бы 1-2-3-4 по порядку: в формах 6–9 граф, OCR может потерять часть номеров
 
 
-def parse_page(lines):
+def parse_page(lines, right=None):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества)."""
     out, needed, pending = [], False, []
     for words in lines:
@@ -294,7 +335,7 @@ def parse_page(lines):
             needed = True
             pending = []
             continue
-        rows = parse_line(words)
+        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
         if not rows:
             if needed and re.search(r"[А-ЯЁ][а-яё]{4,}", line) and not line.strip().startswith(("-", "–")):
                 needed = False
@@ -384,15 +425,15 @@ def classify(text):
     return None
 
 
-def extract(lines, kind, i):
+def extract(lines, kind, i, right=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
-        for k, name, u, q, _, qt in parse_page(lines):
+        for k, name, u, q, _, qt in parse_page(lines, right):
             res["needed" if k == "needed" else "works"].append(
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt in parse_page(lines):
+        for k, name, u, q, before, qt in parse_page(lines, right):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
@@ -452,6 +493,9 @@ def align(groups, rows, e, min_sim=0.95):
     return out
 
 
+ENGINES = ("tesseract_fast", "tesseract_best", "ppocr_v5")
+
+
 def vote(lists, need=2, solo_known=0.75):
     """Строки нескольких моделей → итог.
 
@@ -461,6 +505,10 @@ def vote(lists, need=2, solo_known=0.75):
     увереннее: шкалы уверенности у моделей разные, поэтому сравнивается ранг слова
     среди количеств той же модели на странице. Строка одной модели принимается,
     если её наименование почти целиком из словаря.
+
+    У каждой строки итога — источник: models (какие модели прочли это количество) и
+    decision («большинство», «запятая», «уверенность», «одна модель»). Строки без
+    большинства — кандидаты для запасного пути (LLM), их доля — мера доли LLM.
     """
     groups = []
     for e, rows in enumerate(lists):
@@ -482,16 +530,20 @@ def vote(lists, need=2, solo_known=0.75):
             agree = [r for r in rows if round(r["qty"], 6) == min(by_qty)]  # потерянная запятая: 105 → 10,5
             agree += [r for r in rows if r not in agree]
         pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
+        src = lambda q: [ENGINES[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)]
         if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
-            best = pick(agree)
-            out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=agree[0]["qty"]))
+            best, q = pick(agree), agree[0]["qty"]
+            out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=q, models=src(q),
+                            decision="большинство" if len(src(q)) >= need else "запятая"))
         elif len(rows) >= need:
             ranked = sorted(((rank(e, r), r) for e, r in g.items()), key=lambda t: t[0], reverse=True)
             if ranked[0][0] > ranked[1][0]:
                 top = ranked[0][1]
-                out.append(dict(pick(rows), unit=pick_unit([r["unit"] for r in rows], top["name"]), qty=top["qty"]))
+                out.append(dict(pick(rows), unit=pick_unit([r["unit"] for r in rows], top["name"]), qty=top["qty"],
+                                models=src(top["qty"]), decision="уверенность"))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
-            out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"])))
+            out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"]), models=src(rows[0]["qty"]),
+                            decision="одна модель"))
     return out
 
 
@@ -528,9 +580,17 @@ def main(pdf_path, out_path):
             continue
         texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
         edges = column_edges(img)
-        per_engine = [in_qty_column(extract(fix_text(t), kind, i), edges) for t in texts]
+        fixed = [fix_text(t) for t in texts]
+        qcol = qty_column(fixed, edges)
+        per_engine = [table_rows(t, kind, i, edges, qcol) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
+    rows = [r for cat in ("materials", "works") for r in result[cat]]
+    decisions = {}
+    for r in rows:
+        decisions[r["decision"]] = decisions.get(r["decision"], 0) + 1
+    result["stats"] = {"rows": len(rows), "decisions": decisions,  # строки не большинством — кандидаты для LLM
+                       "no_majority_share": round(1 - decisions.get("большинство", 0) / len(rows), 4) if rows else 0.0}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
 
