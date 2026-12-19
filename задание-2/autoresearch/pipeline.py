@@ -500,9 +500,12 @@ def classify(text):
         return "vor"
     if any(has_header(low[:600], k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
         return "so"
-    if has_header(low, "ведомость объемов работ"):
+    lines = low.splitlines()
+    first = next((k for k, line in enumerate(lines) if is_stamp(line)), len(lines))
+    stamp = "\n".join(lines[first:])  # основная надпись: от первой строки штампа (шифр, «Изм. Кол. Лист»)
+    if has_header(stamp, "ведомость объемов работ"):  # перечень документов на «Общих данных» — выше штампа
         return "vor"
-    if has_header(low, "спецификация оборудования"):
+    if has_header(stamp, "спецификация оборудования"):
         return "so"
     return None
 
