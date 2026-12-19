@@ -624,11 +624,16 @@ def main(pdf_path, out_path):
     for i, page in enumerate(doc, start=1):
         img = orient(render(page))
         clean = remove_lines(img)
-        t_fast = ocr(clean, TESS_FAST)
+        t_fast, t_pp = ocr(clean, TESS_FAST), None
         kind = classify(as_text(fix_text(t_fast)))
         if kind is None:
-            continue
-        texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]  # порядок моделей — как в ENGINES
+            # шапку не прочла быстрая модель (шум, слабый скан): проверить лист самой дешёвой
+            # из остальных — PP-OCR сам уменьшает большой лист, на чертеже это секунды
+            t_pp = ocr_pp(img)
+            kind = classify(as_text(fix_text(t_pp)))
+            if kind is None:
+                continue
+        texts = [t_fast, ocr(clean, TESSDATA), t_pp or ocr_pp(img)]  # порядок моделей — как в ENGINES
         edges = column_edges(img)
         fixed = [fix_text(t) for t in texts]
         qcol = header_column(fixed, edges, QTY_HEAD)
