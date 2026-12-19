@@ -163,11 +163,11 @@ def ocr(img, path=None):
         api.SetImage(img)
         api.Recognize()
         for it in tesserocr.iterate_level(api.GetIterator(), level):
+            if it.IsAtBeginningOf(tesserocr.RIL.TEXTLINE) or not lines:
+                lines.append([])
             text = it.GetUTF8Text(level)
             if not text or not text.strip():
                 continue
-            if it.IsAtBeginningOf(tesserocr.RIL.TEXTLINE) or not lines:
-                lines.append([])
             x0, _, x1, _ = it.BoundingBox(level)
             lines[-1].append(Tok(text.strip(), it.Confidence(level) / 100, x0 / w, x1 / w))
     return lines
@@ -228,8 +228,6 @@ def _parse_tokens(toks):
         dm = DOUBLE_RE.match(toks[k].strip(NOISE))
         q = to_num(toks[k])
         if q is None and not dm:
-            if re.search(r"[а-яёА-ЯЁ]{3,}", toks[k]):
-                return []  # после количества не бывает слов: число в середине строки — не объём
             continue
         if dm and k >= 2 and unit_of(toks[k - 2]) and unit_of(toks[k - 1]) and "/" not in toks[k - 2] + toks[k - 1]:
             # двойное значение при двойной единице без «/» («шт. м² 8/2»: слэш потерян при OCR)
@@ -263,8 +261,7 @@ CIPHER_RE = re.compile(r"\b\d{2,}-\d{2,}-[А-ЯЁA-Z]{2,}")
 
 def is_stamp(line):
     """Строка основной надписи по ГОСТ: шифр документа или 2+ слова граф штампа."""
-    low = line.lower()
-    words = set(re.findall(r"[\w.№]+", low))
+    words = set(re.findall(r"[\w.№]+", line.lower()))
     return bool(CIPHER_RE.search(line)) or sum(w in words for w in STAMP_WORDS) >= 2
 
 
@@ -299,8 +296,7 @@ def parse_page(lines):
             continue
         rows = parse_line(words)
         if not rows:
-            words = re.findall(r"[А-ЯЁ][а-яё]{4,}", line)
-            if needed and words and not line.strip().startswith(("-", "–")):
+            if needed and re.search(r"[А-ЯЁ][а-яё]{4,}", line) and not line.strip().startswith(("-", "–")):
                 needed = False
             txt = clean_name(line.split())
             if txt and is_caps_header(txt):
