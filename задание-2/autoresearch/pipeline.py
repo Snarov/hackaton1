@@ -469,7 +469,8 @@ def fix_text(lines):
 
 
 def known_share(name):
-    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{3,}", name)]
+    """Доля слов наименования из словаря. Аббревиатуры капсом («ЗПТ», «ККС») — не слова, не в счёт."""
+    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{3,}", name) if not (w.isupper() and len(w) <= 6)]
     return sum(known(w) for w in words) / len(words) if words else 0.0
 
 
