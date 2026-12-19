@@ -553,7 +553,10 @@ ENGINES = ("tesseract_fast", "tesseract_best", "ppocr_v5")
 # Независимые голоса: обе модели Tesseract читают одно очищенное изображение родственной сетью
 # и ошибаются одинаково, поэтому их согласие — один голос, а не два
 FAMILY = (0, 0, 1)
-COUNTABLE = {"шт", "компл", "пара", "упак", "рулон", "участок", "стр.дл"}  # счётные единицы: количество целое
+# счётные единицы ОКЕИ и ведомостей (штука, комплект, пара, упаковка, рулон, единица, набор, место,
+# узел, секция, экземпляр; измерительный участок, строительная длина кабеля): количество целое
+COUNTABLE = {"шт", "компл", "пара", "упак", "рулон", "ед", "набор", "место", "узел", "секция", "экз",
+             "участок", "стр.дл"}
 
 
 def vote(lists, need=2, solo_known=0.75):
@@ -570,8 +573,9 @@ def vote(lists, need=2, solo_known=0.75):
     целиком из словаря.
 
     У каждой строки итога — источник: models (какие модели прочли это количество) и
-    decision («большинство», «запятая», «уверенность», «спор», «одна модель»). Строки
-    не большинством — кандидаты для запасного пути (LLM), их доля — мера доли LLM.
+    decision («большинство» независимых семейств, «одно семейство» — согласны только модели
+    Tesseract, «запятая», «уверенность», «спор», «одна модель»). Строки не большинством —
+    кандидаты для запасного пути (LLM), их доля — мера доли LLM.
     """
     groups = []
     for e, rows in enumerate(lists):
@@ -609,8 +613,9 @@ def vote(lists, need=2, solo_known=0.75):
             out.append(dict(best, unit=unit, qty=best["qty"], models=src(q), decision="спор", **mark))
         elif len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
             best, q = pick(agree), agree[0]["qty"]
+            decision = ("запятая" if len(src(q)) < need else "большинство" if len(fams(q)) > 1 else "одно семейство")
             out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=q, models=src(q),
-                            decision="большинство" if len(src(q)) >= need else "запятая", **mark))
+                            decision=decision, **mark))
         elif len(rows) >= need:
             ranked = sorted(((rank(e, r), r) for e, r in g.items()), key=lambda t: t[0], reverse=True)
             if ranked[0][0] > ranked[1][0]:
