@@ -18,6 +18,7 @@ import cv2
 import numpy as np
 import pymupdf
 import tesserocr
+from rapidfuzz import fuzz
 from PIL import Image
 
 TESSDATA = os.environ.get("TESSDATA_PREFIX", "")
@@ -133,10 +134,11 @@ def column_edges(img):
 
 
 QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
+MARK_HEAD = re.compile(r"^(?:тип|марк)")  # «Тип, марка, обозначение документа» (СО по ГОСТ 21.110)
 
 
-def qty_column(engine_lines, edges):
-    """Графа количества по слову шапки «Кол-во» в любой модели.
+def header_column(engine_lines, edges, head):
+    """Графа по слову шапки в любой модели.
 
     Шапка стоит над телом таблицы, поэтому слово ищется только до первой строки
     с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
@@ -146,7 +148,7 @@ def qty_column(engine_lines, edges):
             if parse_line(line):
                 break
             for t in line:
-                if QTY_HEAD.match(t.text.lower()):
+                if head.match(t.text.lower().translate(LAT2CYR)):
                     x = (t.x0 + t.x1) / 2
                     lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
                     if lo and hi:
@@ -158,7 +160,7 @@ def in_column(res, col):
     return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
 
 
-def table_rows(lines, kind, i, edges, qcol):
+def table_rows(lines, kind, i, edges, qcol, mcol=None):
     """Строки таблицы одной модели: количество — только из графы «Кол-во».
 
     Числа правее графы по шапке — масса, примечание — не принимаются за количество.
@@ -167,10 +169,10 @@ def table_rows(lines, kind, i, edges, qcol):
     у большинства строк.
     """
     if qcol:
-        res = in_column(extract(lines, kind, i, right=qcol[1]), qcol)
+        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol), qcol)
         if any(res.values()):
             return res
-    return in_qty_column(extract(lines, kind, i), edges)
+    return in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
 
 
 def in_qty_column(res, edges):
@@ -324,12 +326,47 @@ def is_column_numbers(line):
     return expected > 4  # хотя бы 1-2-3-4 по порядку: в формах 6–9 граф, OCR может потерять часть номеров
 
 
-def parse_page(lines, right=None):
-    """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества)."""
+DOC_ABBR = {"ТУ", "ГОСТ", "СТБ", "ОСТ", "СТО"}  # обозначения нормативных документов пишутся кириллицей
+
+
+def has_pos(texts):
+    """В начале строки, до первого слова, стоит номер позиции («1.2», «12» с потерянной точкой)."""
+    for t in texts:
+        if len(re.findall(r"[а-яёА-ЯЁA-Za-z]", t)) >= 2:
+            return False
+        if re.fullmatch(r"\d+(?:[.,]\d+)*\.?", t):
+            return True
+    return False
+
+
+def clean_mark(tokens):
+    """Марка из слов графы «Тип, марка» без шума OCR.
+
+    Латинские двойники кириллицы переводятся в кириллицу в обозначениях документов
+    («TY» → «ТУ») и в словах, где уже есть кириллица («ПyГB» → «ПуГВ»): смесь алфавитов
+    внутри слова — ошибка OCR. Чисто латинские слова («LC/UPC», «SDR») не трогаются.
+    """
+    toks = [t.translate(LAT2CYR) if t.translate(LAT2CYR) in DOC_ABBR or re.search(r"[а-яёА-ЯЁ]", t) else t
+            for t in tokens]
+    if not any(len(re.findall(r"\w", t)) >= 2 for t in toks):
+        return ""  # одни одиночные знаки — пятна и засечки, а не марка
+    return " ".join(toks).strip(NOISE + " -–—")
+
+
+def parse_page(lines, right=None, mcol=None):
+    """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
+
+    Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
+    многострочной позиции — из её первой строки, той, что начинается с номера позиции.
+    """
     out, needed, pending = [], False, []
     for words in lines:
         line = " ".join(t.text for t in words)
         low = line.lower()
+        in_mark = (lambda t: mcol[0] <= (t.x0 + t.x1) / 2 < mcol[1]) if mcol else (lambda t: False)
+        mark = clean_mark([t.text for t in words if in_mark(t)])
+        words = [t for t in words if not in_mark(t)]
+        pos = has_pos([t.text for t in words])
         if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
             pending = []
             continue  # шапка таблицы
@@ -340,6 +377,7 @@ def parse_page(lines, right=None):
             pending = []
             continue
         rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
+        line = " ".join(t.text for t in words)
         if not rows:
             # перечень «потребного количества» — перечисление, его элементы начинаются с тире
             # (ГОСТ 2.105, п. 6.2.4); строка текста без тире — конец перечня
@@ -348,13 +386,16 @@ def parse_page(lines, right=None):
             txt = clean_name(line.split())
             if txt and is_caps_header(txt):
                 pending = []  # заголовок раздела не входит в наименование позиции
-            elif txt:
-                pending.append(txt)
+            elif txt or mark:
+                pending.append((txt, mark, pos))
             continue
         for name, u, q, qt in rows:
             if is_caps_header(name):
                 continue
-            out.append(("needed" if needed else "rows", name, u, q, " ".join(pending), qt))
+            first = [m for _, m, p in pending + [(name, mark, pos)] if p]
+            row_mark = first[-1] if first else mark or next((m for _, m, _ in pending if m), "")
+            before = " ".join(t for t, _, _ in pending if t)
+            out.append(("needed" if needed else "rows", name, u, q, before, qt, row_mark))
         pending = []
     return out
 
@@ -431,28 +472,29 @@ def classify(text):
     return None
 
 
-def extract(lines, kind, i, right=None):
+def extract(lines, kind, i, right=None, mcol=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
-        for k, name, u, q, _, qt in parse_page(lines, right):
+        for k, name, u, q, _, qt, _ in parse_page(lines, right):
             res["needed" if k == "needed" else "works"].append(
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt in parse_page(lines, right):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
             else:  # продолжение многострочного наименования
                 pos, nm = "", (before + " " + name).strip()
-            res["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i,
+            res["materials"].append({"pos": pos, "name": nm, "mark": mark, "unit": u, "qty": q, "page": i,
                                      "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     return res
 
 
 def name_sim(a, b):
-    from rapidfuzz import fuzz
-    return fuzz.token_set_ratio(a["name"].lower().translate(LAT2CYR), b["name"].lower().translate(LAT2CYR))
+    """Похожесть наименований вместе с маркой: модель может отнести слово к любой из двух граф."""
+    ta, tb = (f'{r["name"]} {r.get("mark", "")}'.lower().translate(LAT2CYR) for r in (a, b))
+    return fuzz.token_set_ratio(ta, tb)
 
 
 def row_sim(a, b):
@@ -537,16 +579,18 @@ def vote(lists, need=2, solo_known=0.75):
             agree += [r for r in rows if r not in agree]
         pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
         src = lambda q: [ENGINES[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)]
+        marks = [r["mark"] for r in rows if r.get("mark")]
+        mark = {"mark": max(marks, key=lambda m: sum(fuzz.ratio(m, o) for o in marks))} if marks else {}
         if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
             best, q = pick(agree), agree[0]["qty"]
             out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=q, models=src(q),
-                            decision="большинство" if len(src(q)) >= need else "запятая"))
+                            decision="большинство" if len(src(q)) >= need else "запятая", **mark))
         elif len(rows) >= need:
             ranked = sorted(((rank(e, r), r) for e, r in g.items()), key=lambda t: t[0], reverse=True)
             if ranked[0][0] > ranked[1][0]:
                 top = ranked[0][1]
                 out.append(dict(pick(rows), unit=pick_unit([r["unit"] for r in rows], top["name"]), qty=top["qty"],
-                                models=src(top["qty"]), decision="уверенность"))
+                                models=src(top["qty"]), decision="уверенность", **mark))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
             out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"]), models=src(rows[0]["qty"]),
                             decision="одна модель"))
@@ -587,8 +631,9 @@ def main(pdf_path, out_path):
         texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
         edges = column_edges(img)
         fixed = [fix_text(t) for t in texts]
-        qcol = qty_column(fixed, edges)
-        per_engine = [table_rows(t, kind, i, edges, qcol) for t in fixed]
+        qcol = header_column(fixed, edges, QTY_HEAD)
+        mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
+        per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
