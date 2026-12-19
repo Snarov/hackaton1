@@ -375,12 +375,22 @@ def clean_mark(tokens):
     return " ".join(toks).strip(NOISE + " -–—")
 
 
-def parse_page(lines, right=None, mcol=None):
+def starts_item(txt, pos):
+    """Строка начинает позицию: номер позиции или заглавная буква. Продолжение наименования
+    пишется со строчной, с цифры, с кавычки или скобки («полноразмерная USB», «178гр/178гр…»)."""
+    return pos or (txt[:1].isalpha() and txt[:1].isupper())
+
+
+def parse_page(lines, right=None, mcol=None, items=False):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
 
     Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
     многострочной позиции — из её первой строки, той, что начинается с номера позиции.
+    items — спецификация: позиция собирается из своих строк (количество может стоять в первой
+    строке или в последней), см. parse_items.
     """
+    if items:
+        return parse_items(lines, right, mcol)
     out, needed, pending = [], False, []
     for words in lines:
         line = " ".join(t.text for t in words)
@@ -419,6 +429,50 @@ def parse_page(lines, right=None, mcol=None):
             before = " ".join(t for t, _, _ in pending if t)
             out.append(("needed" if needed else "rows", name, u, q, before, qt, row_mark))
         pending = []
+    return out
+
+
+def parse_items(lines, right, mcol):
+    """Позиции спецификации: первая строка — с номера позиции или с заглавной буквы, следующие
+    строки со строчной (цифры, кавычки) — продолжение той же позиции, даже если в продолжении
+    стоят единица и количество. Наименование — весь текст позиции, марка — первая непустая."""
+    out, cur = [], None
+
+    def emit():
+        if cur and cur["rows"]:
+            name = " ".join(t for t in cur["texts"] if t)
+            mark = next((m for m in cur["marks"] if m), "")
+            out.extend(("rows", name, u, q, "", qt, mark) for _, u, q, qt in cur["rows"])
+
+    for words in lines:
+        line = " ".join(t.text for t in words)
+        low = line.lower()
+        in_mark = (lambda t: mcol[0] <= (t.x0 + t.x1) / 2 < mcol[1]) if mcol else (lambda t: False)
+        mark = clean_mark([t.text for t in words if in_mark(t)])
+        words = [t for t in words if not in_mark(t)]
+        pos = has_pos([t.text for t in words])
+        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
+            emit()
+            cur = None
+            continue  # шапка таблицы
+        if is_stamp(line):
+            break  # основная надпись (штамп): таблица закончилась
+        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
+        txt = rows[0][0] if rows else clean_name(" ".join(t.text for t in words).split())
+        if txt and is_caps_header(txt):
+            emit()
+            cur = None  # заголовок раздела не входит в наименование позиции
+            continue
+        if not (rows or txt or mark):
+            continue
+        if cur is None or starts_item(txt, pos) or (rows and cur["rows"]):
+            emit()
+            cur = {"texts": [txt], "marks": [mark], "rows": rows}
+        else:
+            cur["texts"].append(txt)
+            cur["marks"].append(mark)
+            cur["rows"] = cur["rows"] or rows
+    emit()
     return out
 
 
@@ -518,7 +572,7 @@ def extract(lines, kind, i, right=None, mcol=None):
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
