@@ -494,10 +494,15 @@ def known_share(name):
 
 
 def classify(text):
-    low = text.lower()
+    """Тип листа: по шапке таблицы, иначе по наименованию документа в основной надписи (ГОСТ 21.101)."""
+    low = text.lower().replace("ё", "е")
     if has_header(low[:300], "наименование работ"):
         return "vor"
     if any(has_header(low[:600], k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
+        return "so"
+    if has_header(low, "ведомость объемов работ"):
+        return "vor"
+    if has_header(low, "спецификация оборудования"):
         return "so"
     return None
 
