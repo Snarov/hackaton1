@@ -16,3 +16,6 @@ deploy/keys/
 deploy/certs/
 deploy/logs/
 deploy/etalons/
+
+# обезличенные PDF для показа: большие, собираются задание-2/mask_pdf.py из исходников
+публичные-материалы/
