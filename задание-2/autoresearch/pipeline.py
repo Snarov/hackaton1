@@ -30,11 +30,20 @@ DOUBLE_RE = re.compile(r"^([-–]|\d+(?:[.,]\d+)?)/([-–]|\d+(?:[.,]\d+)?)$")
 def unit_of(tok):
     """Единица из токена OCR с учётом типичных искажений; None — не единица."""
     raw = tok.lower().strip(".,:;'’`\"|")
+    if "/" in raw.strip("/"):
+        parts = [unit_of(x) for x in raw.split("/") if x]
+        return "/".join(parts) if all(parts) else None
     if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw"):
         return "шт"
     if raw in ("№", "n°"):
         return "м?"  # Tesseract читает «м²» и «м³» одинаково, как «№»: решает вид работы
-    t = re.sub(r"[^а-яёa-z0-9?²³/]", "", raw.translate(LAT2CYR))
+    cyr = raw.translate(LAT2CYR)
+    sup = re.fullmatch(r"\$?м\$?([23])\$?", cyr)
+    if sup:
+        return "м" + sup.group(1)  # надстрочный индекс в рамке «$»: «$M2$»
+    if re.fullmatch(r"\$?м[р$]+|\$м\$?", cyr):
+        return "м?"  # индекс без цифры («M$», «MP$»): м² или м³, решает вид работы
+    t = re.sub(r"[^а-яёa-z0-9?²³/]", "", cyr)
     if t.startswith("км") and ("ка" in t or "кд" in t):
         return "км.каб"
     if re.match(r"^км[тм]р", t):
@@ -43,11 +52,9 @@ def unit_of(tok):
         return "стр.дл"
     if t.startswith("кмлен"):
         return "км"
-    if "/" in t:
-        parts = [unit_of(x) for x in t.split("/")]
-        return "/".join(parts) if all(parts) else None
     table = {"км": "км", "м": "м", "м2": "м2", "м?": "м2", "м²": "м2", "м3": "м3", "м³": "м3", "мз": "м3",
-             "кг": "кг", "участок": "участок", "стрдл": "стр.дл", "компл": "компл", "ит": "шт", "шм": "шт"}
+             "кг": "кг", "к2": "кг", "ке": "кг", "участок": "участок", "стрдл": "стр.дл", "компл": "компл",
+             "ит": "шт", "шм": "шт"}
     if t in table:
         return table[t]
     if t.startswith("шт") or t in ("шп", "шн", "ш"):
