@@ -642,9 +642,13 @@ def parse_items(lines, right, mcol, ncol=None):
 
 
 def has_header(text, phrase):
-    """Слово шапки с допуском на опечатки OCR («Наиненование», «ха кто истика»)."""
-    from rapidfuzz import fuzz
-    return fuzz.partial_ratio(phrase, text) >= 85
+    """Слово шапки с допуском на опечатки OCR («Наиненование», «ха кто истика»), с начала слова:
+    «техническая» внутри «Электротехническая» (заголовок раздела ВОР) — не шапка спецификации.
+    Окно — длиной во фразу, от начала слова или со второго знака (приклеенный союз «и», черта);
+    у края текста окно не укорачивается: обрывок строки не совпадает с началом фразы."""
+    n = len(phrase)
+    return any(fuzz.ratio(phrase, text[m.start() + d:m.start() + d + n].ljust(n, "\0")) >= 85
+               for m in re.finditer(r"(?<![а-яёa-z0-9])[а-яёa-z0-9]", text) for d in (0, 1))
 
 
 # Словарь русского языка (pymorphy3, OpenCorpora): все словоформы
