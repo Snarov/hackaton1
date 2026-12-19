@@ -197,11 +197,13 @@ def merge_cells(lines, bands, ucol, qcol):
     В многострочной строке таблицы единица и количество стоят посередине ячейки, и модель
     может отнести их к разным строкам текста; длинное число в узкой графе переносится
     («102,723» и ниже «5»). Строка таблицы — полоса между горизонтальными линейками.
-    Перенос — число с дробной частью, за которым в той же ячейке, строкой ниже, только цифры.
-    Единица и количество ставятся в строку текста, где начинается количество.
+    Единица и количество ставятся в строку текста, где начинается количество. Ячейка
+    с несколькими числами (кроме переноса) или словами единицы не трогается: полоса могла
+    захватить две строки таблицы, если линейка между ними не найдена. Слова без координаты — тоже.
     """
-    inq = lambda t: qcol[0] <= (t.x0 + t.x1) / 2 < qcol[1] and t.text.strip(NOISE + "-–—*")
-    inu = lambda t: ucol and ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1] and t.text.strip(NOISE + "-–—*")
+    has = lambda t: t.y is not None and t.text.strip(NOISE + "-–—*")
+    inq = lambda t: has(t) and qcol[0] <= (t.x0 + t.x1) / 2 < qcol[1]
+    inu = lambda t: has(t) and ucol and ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1]
     cells = {}
     for li, line in enumerate(lines):
         for k, t in enumerate(line):
@@ -209,29 +211,34 @@ def merge_cells(lines, bands, ucol, qcol):
                 cells.setdefault(bisect.bisect(bands, t.y), []).append((li, k, t))
     out, moved = [list(line) for line in lines], set()
     for toks in cells.values():
-        q = [(li, k, t) for li, k, t in toks if inq(t)]
-        u = [(li, k, t) for li, k, t in toks if not inq(t)]
-        if not q or len({li for li, _, _ in q + u}) == 1:
-            continue  # всё уже в одной строке текста
-        qt = [t.text.strip(NOISE) for _, _, t in q]
-        if (len(q) > 1 and len({li for li, _, _ in q}) == len(q) and re.fullmatch(r"\d+[.,]\d+", qt[0])
-                and all(re.fullmatch(r"\d+", x) for x in qt[1:])):
-            q = [(q[0][0], q[0][1], q[0][2]._replace(text="".join(qt), x1=max(t.x1 for _, _, t in q)))]
-            moved |= {(li, k) for li, k, _ in toks if inq(_)}
+        q = [t for li, k, t in toks if inq(t)]
+        u = [t for li, k, t in toks if not inq(t)]
+        if not q or len(u) > 1 or len({li for li, _, _ in toks}) == 1:
+            continue  # всё уже в одной строке текста или ячейка неоднозначна
+        if len(q) == 2 and wrapped(q[0], q[1], qcol):
+            q = [q[0]._replace(text=q[0].text.strip(NOISE) + q[1].text.strip(NOISE), x1=max(q[0].x1, q[1].x1))]
         elif len(q) > 1:
-            continue  # в ячейке несколько чисел — не перенос, не трогаем
-        if len(u) > 1:
             continue
-        target = q[0][0]
-        for li, k, t in q + u:
-            moved.add((li, k))
-            out[target].append(t)
+        target = next(li for li, _, t in toks if inq(t))
+        moved |= {(li, k) for li, k, _ in toks}
+        out[target] += q + u
     res = []
     for li, line in enumerate(out):
         n = len(lines[li])
         kept = [t for k, t in enumerate(line) if k >= n or (li, k) not in moved]
         res.append(sorted(kept, key=lambda t: t.x0))
     return res
+
+
+def wrapped(a, b, col):
+    """b — перенос числа a в узкой графе: a с дробной частью, b — только цифры, и a заполняет
+    графу: продолжение вместе с полями ячейки (по знаку с каждой стороны) рядом уже не поместилось бы.
+    Ещё знак — запас на ширину рамки слова: у Tesseract рамка по краям букв, уже шага письма."""
+    ta, tb = a.text.strip(NOISE), b.text.strip(NOISE)
+    if b.y <= a.y or not re.fullmatch(r"\d+[.,]\d+", ta) or not re.fullmatch(r"\d+", tb):
+        return False
+    char = (a.x1 - a.x0) / len(ta)
+    return (col[1] - col[0]) - (a.x1 - a.x0) < char * (len(tb) + 3)
 
 
 def page_tables(img, fixed, kind, i):
@@ -294,7 +301,7 @@ TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast")
 _PP = []
 
 # Слово OCR: текст, уверенность модели (0–1, у каждой модели своя шкала), края по x в долях ширины листа
-Tok = namedtuple("Tok", "text conf x0 x1 y", defaults=(0.0,))  # x — доли ширины листа, y — середина слова в долях высоты
+Tok = namedtuple("Tok", "text conf x0 x1 y", defaults=(None,))  # x — доли ширины листа, y — середина слова в долях высоты
 
 
 class Lines(list):
