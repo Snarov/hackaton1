@@ -469,9 +469,16 @@ def fix_text(lines):
 
 
 def known_share(name):
-    """Доля слов наименования из словаря. Аббревиатуры капсом («ЗПТ», «ККС») — не слова, не в счёт."""
-    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{3,}", name) if not (w.isupper() and len(w) <= 6)]
-    return sum(known(w) for w in words) / len(words) if words else 0.0
+    """Доля слов наименования из словаря.
+
+    Аббревиатуры капсом («ЗПТ», «ККС») — не слова и не в счёт, если наименование набрано
+    в смешанном регистре (целиком капсом пишут и обычные слова). Если остались одни
+    аббревиатуры — считаются все слова.
+    """
+    words = re.findall(r"[А-Яа-яЁё]{3,}", name)
+    if re.search(r"[а-яё]", name):
+        words = [w for w in words if not (w.isupper() and len(w) <= 6)] or words
+    return sum(known(w.lower()) for w in words) / len(words) if words else 0.0
 
 
 def classify(text):
@@ -663,14 +670,13 @@ def main(pdf_path, out_path):
         kind = classify(as_text(fix_text(t_pp)))
         if t_pp.vertical > 0.5:
             # большая часть строк текста вертикальна: поворот листа по OSD неверен
-            # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе)
-            for deg in (90, 270):
-                img2 = img.rotate(deg, expand=True)
-                t2 = ocr_pp(img2)
-                k2 = classify(as_text(fix_text(t2)))
-                if k2:
-                    img, t_pp, kind = img2, t2, k2
-                    break
+            # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе).
+            # Берётся поворот, после которого текст горизонтален и тип листа определяется
+            turns = [(img.rotate(deg, expand=True),) for deg in (90, 270)]
+            turns = [(im, t2, classify(as_text(fix_text(t2)))) for (im,) in turns for t2 in (ocr_pp(im),)]
+            turns = [t for t in turns if t[2] and t[1].vertical < 0.5]
+            if turns:
+                img, t_pp, kind = min(turns, key=lambda t: t[1].vertical)
         if kind is None:
             continue
         clean = remove_lines(img)
@@ -679,8 +685,9 @@ def main(pdf_path, out_path):
         fixed = [fix_text(t) for t in texts]
         qcol = header_column(fixed, edges, QTY_HEAD)
         mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
-        if mcol and mcol == header_column(fixed, edges, NAME_HEAD):
-            mcol = None  # «Тип, марка» и «Наименование» — разные графы: слово шапки найдено неточно
+        ncol = header_column(fixed, edges, NAME_HEAD)
+        if mcol and ncol and mcol[0] <= ncol[0]:
+            mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
         per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
