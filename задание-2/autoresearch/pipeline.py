@@ -213,6 +213,10 @@ def merge_cells(lines, bands, ucol, qcol):
     for toks in cells.values():
         q = [t for li, k, t in toks if inq(t)]
         u = [t for li, k, t in toks if not inq(t)]
+        parts = [t.text.translate(LAT2CYR).rstrip("-") for t in u]  # латинские двойники кириллицы — ошибка OCR
+        if len(u) > 1 and all(re.fullmatch(r"[а-яёА-ЯЁ]+", p) for p in parts) and not any(map(unit_of, parts)):
+            # слово единицы перенесено внутри узкой графы («анте» / «нна»): части — не единицы
+            u = [u[0]._replace(text="".join(parts).lower(), x1=max(t.x1 for t in u))]
         if not q or len(u) > 1 or len({li for li, _, _ in toks}) == 1:
             continue  # всё уже в одной строке текста или ячейка неоднозначна
         if len(q) == 2 and wrapped(q[0], q[1], qcol):
@@ -241,6 +245,16 @@ def wrapped(a, b, col):
     return (col[1] - col[0]) - (a.x1 - a.x0) < char * (len(tb) + 3)
 
 
+def natural_unit(t, ucol):
+    """Слово русского языка в графе «Ед. изм.» — единица, даже если его нет в словаре единиц:
+    натуральные единицы ГЭСН и ведомостей («антенна», «прибор», «место»)."""
+    w = t.text.strip(NOISE).lower()
+    if (ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1] and re.fullmatch(r"[а-яё]{4,}", w) and not unit_of(w)
+            and known(w)):
+        return t._replace(nat=True)
+    return t
+
+
 def page_tables(img, fixed, kind, i):
     """Строки таблиц листа по моделям: графы по сетке и шапке, ячейки единицы и количества."""
     edges = column_edges(img)
@@ -256,6 +270,8 @@ def page_tables(img, fixed, kind, i):
         bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
+        if ucol:
+            fixed = [[[natural_unit(t, ucol) for t in line] for line in f] for f in fixed]
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
         per = [band_names(res, f, bands, ncol) for res, f in zip(per, fixed)]
@@ -331,7 +347,8 @@ TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast")
 _PP = []
 
 # Слово OCR: текст, уверенность модели (0–1, у каждой модели своя шкала), края по x в долях ширины листа
-Tok = namedtuple("Tok", "text conf x0 x1 y", defaults=(None,))  # x — доли ширины листа, y — середина слова в долях высоты
+Tok = namedtuple("Tok", "text conf x0 x1 y nat", defaults=(None, False))
+# x — доли ширины листа, y — середина слова в долях высоты; nat — слово из графы «Ед. изм.» (натуральная единица)
 
 
 class Lines(list):
@@ -411,11 +428,15 @@ def resolve_unit(name, u):
 
 def parse_line(words):
     """Строка таблицы (слова Tok) → список (имя, единица, количество, слово количества)."""
-    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words])]
+    nat = {k for k, t in enumerate(words) if t.nat}
+    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words], nat)]
 
 
-def _parse_tokens(toks):
-    """Строка таблицы → список (имя, единица, количество, номер слова количества). Пусто — не строка с объёмом."""
+def _parse_tokens(toks, nat=frozenset()):
+    """Строка таблицы → список (имя, единица, количество, номер слова количества). Пусто — не строка с объёмом.
+
+    nat — номера слов из графы «Ед. изм.», которые сами по себе единица (натуральная единица ГЭСН).
+    """
     for k in range(len(toks) - 1, 0, -1):
         dm = DOUBLE_RE.match(toks[k].strip(NOISE))
         q = to_num(toks[k])
@@ -428,7 +449,7 @@ def _parse_tokens(toks):
         for w in (2, 1):
             if k - w < 0:
                 continue
-            u = unit_of("".join(toks[k - w:k]))
+            u = unit_of("".join(toks[k - w:k])) or (toks[k - 1].strip(NOISE).lower() if w == 1 and k - 1 in nat else None)
             if u:
                 name = clean_name(toks[:k - w])
                 if dm and "/" in u:
