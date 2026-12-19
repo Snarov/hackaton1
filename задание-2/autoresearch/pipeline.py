@@ -655,29 +655,24 @@ def main(pdf_path, out_path):
     result = {"materials": [], "works": [], "needed": []}
     for i, page in enumerate(doc, start=1):
         img = orient(render(page))
-        clean = remove_lines(img)
-        t_fast, t_pp = ocr(clean, TESS_FAST), None
-        kind = classify(as_text(fix_text(t_fast)))
+        # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
+        # у Tesseract) и на шумном скане читает шапку лучше; Tesseract — только на листах таблиц
+        t_pp = ocr_pp(img)
+        kind = classify(as_text(fix_text(t_pp)))
+        if t_pp.vertical > 0.5:
+            # большая часть строк текста вертикальна: поворот листа по OSD неверен
+            # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе)
+            for deg in (90, 270):
+                img2 = img.rotate(deg, expand=True)
+                t2 = ocr_pp(img2)
+                k2 = classify(as_text(fix_text(t2)))
+                if k2:
+                    img, t_pp, kind = img2, t2, k2
+                    break
         if kind is None:
-            # шапку не прочла быстрая модель (шум, слабый скан): проверить лист самой дешёвой
-            # из остальных — PP-OCR сам уменьшает большой лист, на чертеже это секунды
-            t_pp = ocr_pp(img)
-            kind = classify(as_text(fix_text(t_pp)))
-            if t_pp.vertical > 0.5:
-                # большая часть строк текста вертикальна: поворот листа по OSD неверен
-                # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе)
-                for deg in (90, 270):
-                    img2 = img.rotate(deg, expand=True)
-                    t2 = ocr_pp(img2)
-                    k2 = classify(as_text(fix_text(t2)))
-                    if k2:
-                        img, t_pp, kind = img2, t2, k2
-                        clean = remove_lines(img)
-                        t_fast = ocr(clean, TESS_FAST)
-                        break
-            if kind is None:
-                continue
-        texts = [t_fast, ocr(clean, TESSDATA), t_pp or ocr_pp(img)]  # порядок моделей — как в ENGINES
+            continue
+        clean = remove_lines(img)
+        texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
         edges = column_edges(img)
         fixed = [fix_text(t) for t in texts]
         qcol = header_column(fixed, edges, QTY_HEAD)
