@@ -154,7 +154,7 @@ def resolve_unit(name, u):
 
 
 def parse_line(line):
-    return [(n, resolve_unit(n, u), q) for n, u, q in _parse_line(line)]
+    return _parse_line(line)
 
 
 def _parse_line(line):
@@ -167,6 +167,10 @@ def _parse_line(line):
             if re.search(r"[а-яёА-ЯЁ]{3,}", toks[k]):
                 return []  # после количества не бывает слов: число в середине строки — не объём
             continue
+        if dm and k >= 2 and unit_of(toks[k - 2]) and unit_of(toks[k - 1]) and "/" not in toks[k - 2] + toks[k - 1]:
+            # двойное значение при двойной единице без «/» («шт. м² 8/2»: слэш потерян при OCR)
+            name, units = clean_name(toks[:k - 2]), (unit_of(toks[k - 2]), unit_of(toks[k - 1]))
+            return [(name, uu, float(v.replace(",", "."))) for uu, v in zip(units, dm.groups()) if v not in "-–"]
         for w in (2, 1):
             if k - w < 0:
                 continue
@@ -407,17 +411,29 @@ def vote(lists, need=2, solo_known=0.75):
             agree = [r for r in rows if round(r["qty"], 6) == min(by_qty)]  # потерянная запятая: 105 → 10,5
             agree += [r for r in rows if r not in agree]
         pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
-        units = [r["unit"] for r in rows]
-        unit = max(set(units), key=lambda u: (units.count(u) + (u != "м"), u))  # м² и м³ точнее «м» без индекса
         if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
-            out.append(dict(pick(agree), unit=unit, qty=agree[0]["qty"]))
+            best = pick(agree)
+            out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=agree[0]["qty"]))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
-            out.append(rows[0])
+            out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"])))
     return out
 
 
+def pick_unit(units, name):
+    """Единица группы. м² и м³, прочитанные явно, точнее «м?» (индекс не прочитан), а «м?» точнее «м»."""
+    if all(unit_family(u) == "м" for u in units):
+        idx = [u for u in units if u in ("м2", "м3")]
+        if idx and idx.count("м2") != idx.count("м3"):
+            return max(("м2", "м3"), key=idx.count)
+        if idx or "м?" in units:
+            return resolve_unit(name, "м?")  # индекс не прочитан или модели спорят: решает вид работы
+        return "м"
+    units = [resolve_unit(name, u) for u in units]
+    return max(set(units), key=lambda u: (units.count(u) + (u != "м"), u))
+
+
 def unit_family(u):
-    return "м" if u in ("м", "м2", "м3") else u
+    return "м" if u in ("м", "м2", "м3", "м?") else u
 
 
 def digits(q):
