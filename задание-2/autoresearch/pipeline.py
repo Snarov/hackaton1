@@ -202,12 +202,23 @@ def is_stamp(line):
 HEADER_WORDS = ("тип, марка", "единица", "масса", "примечан", "опросного", "поставщик", "изме-", "обозначение")
 
 
+def is_column_numbers(line):
+    """Строка нумерации граф под шапкой формы («1 2 3 4 … 9»): номера по порядку, слов нет."""
+    if re.search(r"[A-Za-zА-Яа-яЁё]{3,}", line):
+        return False
+    expected = 1
+    for n in re.findall(r"\d+", line):
+        if int(n) == expected:
+            expected += 1
+    return expected > 4
+
+
 def parse_page(text):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
     out, needed, pending = [], False, []
     for line in text.splitlines():
         low = line.lower()
-        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2:
+        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
             pending = []
             continue  # шапка таблицы
         if is_stamp(line):
