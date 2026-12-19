@@ -173,16 +173,16 @@ def in_column(res, col):
     return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
 
 
-def table_rows(lines, kind, i, edges, qcol, mcol=None):
+def table_rows(lines, kind, i, edges, qcol, mcol=None, ncol=None):
     """Строки таблицы одной модели: количество — только из графы «Кол-во».
 
     Числа правее графы по шапке — масса, примечание — не принимаются за количество.
     Иначе графа — та, где количество у большинства строк. Графа по шапке принимается,
     если даёт не меньше строк, чем графа большинства (защита от ошибочно найденной шапки).
     """
-    major = in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
+    major = in_qty_column(extract(lines, kind, i, mcol=mcol, ncol=ncol), edges)
     if qcol:
-        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol), qcol)
+        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol, ncol=ncol), qcol)
         if sum(map(len, res.values())) >= sum(map(len, major.values())):
             return res
     return major
@@ -381,7 +381,7 @@ def starts_item(txt, pos):
     return pos or (txt[:1].isalpha() and txt[:1].isupper())
 
 
-def parse_page(lines, right=None, mcol=None, items=False):
+def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
 
     Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
@@ -390,7 +390,7 @@ def parse_page(lines, right=None, mcol=None, items=False):
     строке или в последней), см. parse_items.
     """
     if items:
-        return parse_items(lines, right, mcol)
+        return parse_items(lines, right, mcol, ncol)
     out, needed, pending = [], False, []
     for words in lines:
         line = " ".join(t.text for t in words)
@@ -432,10 +432,12 @@ def parse_page(lines, right=None, mcol=None, items=False):
     return out
 
 
-def parse_items(lines, right, mcol):
+def parse_items(lines, right, mcol, ncol=None):
     """Позиции спецификации: первая строка — с номера позиции или с заглавной буквы, следующие
     строки со строчной (цифры, кавычки) — продолжение той же позиции, даже если в продолжении
-    стоят единица и количество. Наименование — весь текст позиции, марка — первая непустая."""
+    стоят единица и количество. Наименование — весь текст позиции из графы «Наименование»
+    (ncol, если найдена по шапке): шифр штампа, поставщик и код из других граф в него не входят.
+    Марка — первая непустая."""
     out, cur = [], None
 
     def emit():
@@ -457,8 +459,10 @@ def parse_items(lines, right, mcol):
             continue  # шапка таблицы
         if is_stamp(line):
             break  # основная надпись (штамп): таблица закончилась
-        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
-        txt = rows[0][0] if rows else clean_name(" ".join(t.text for t in words).split())
+        words = [t for t in words if right is None or (t.x0 + t.x1) / 2 < right]  # масса, примечание — не имя
+        rows = parse_line(words)
+        in_name = [t.text for t in words if ncol is None or ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]]
+        txt = clean_name(in_name) if ncol else rows[0][0] if rows else clean_name(in_name)
         if txt and is_caps_header(txt):
             emit()
             cur = None  # заголовок раздела не входит в наименование позиции
@@ -564,7 +568,7 @@ def classify(text):
     return None
 
 
-def extract(lines, kind, i, right=None, mcol=None):
+def extract(lines, kind, i, right=None, mcol=None, ncol=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
         for k, name, u, q, _, qt, _ in parse_page(lines, right):
@@ -572,7 +576,7 @@ def extract(lines, kind, i, right=None, mcol=None):
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True, ncol=ncol):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
@@ -762,7 +766,9 @@ def main(pdf_path, out_path):
         ncol = header_column(fixed, edges, NAME_HEAD)
         if mcol and ncol and mcol[0] <= ncol[0]:
             mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
-        per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
+        if ncol and qcol and ncol[0] >= qcol[0]:
+            ncol = None  # наименование левее количества: слово шапки найдено неточно
+        per_engine = [table_rows(t, kind, i, edges, qcol, mcol, ncol if kind == "so" else None) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
