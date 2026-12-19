@@ -248,19 +248,24 @@ def wrapped(a, b, col):
     return (col[1] - col[0]) - (a.x1 - a.x0) < char * (len(tb) + 3)
 
 
-def natural_units(line, ucol):
+def natural_units(lines, ucol, bands):
     """Слово русского языка в графе «Ед. изм.» — единица, даже если его нет в словаре единиц:
     натуральные единицы ГЭСН и ведомостей («антенна», «прибор», «место»). Не в составной
-    единице: если в той же графе строки есть число или единица («100 м трубопровода»),
-    слово — часть составной единицы, а не единица."""
-    cell = [k for k, t in enumerate(line) if ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1]]
-    if any(to_num(line[k].text) is not None or unit_of(line[k].text) for k in cell):
-        return line
-    out = list(line)
-    for k in cell:
-        w = line[k].text.strip(NOISE).translate(LAT2CYR).lower()  # латинские двойники — ошибка OCR
-        if re.fullmatch(r"[а-яё]{4,}", w) and known(w):
-            out[k] = line[k]._replace(text=w, nat=True)
+    единице: если в той же ячейке есть число или единица («100 м трубопровода», в том числе
+    с переносом внутри ячейки), слово — часть составной единицы, а не единица. Ячейка —
+    строка таблицы между линейками; без линеек — строка текста."""
+    cell = lambda li, t: bisect.bisect(bands, t.y) if bands and t.y is not None else ("line", li)
+    inu = lambda t: ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1]
+    compound = {cell(li, t) for li, line in enumerate(lines) for t in line
+                if inu(t) and (to_num(t.text) is not None or unit_of(t.text))}
+    out = []
+    for li, line in enumerate(lines):
+        row = list(line)
+        for k, t in enumerate(line):
+            w = t.text.strip(NOISE).translate(LAT2CYR).lower()  # латинские двойники — ошибка OCR
+            if inu(t) and cell(li, t) not in compound and re.fullmatch(r"[а-яё]{4,}", w) and known(w):
+                row[k] = t._replace(text=w, nat=True)
+        out.append(row)
     return out
 
 
@@ -280,7 +285,7 @@ def page_tables(img, fixed, kind, i):
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
         if ucol and header_column(fixed, edges, UNIT_HEAD) == ucol:  # графа единиц подтверждена шапкой
-            fixed = [[natural_units(line, ucol) for line in f] for f in fixed]
+            fixed = [natural_units(f, ucol, bands) for f in fixed]
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
         per = [band_names(res, f, bands, ncol) for res, f in zip(per, fixed)]
