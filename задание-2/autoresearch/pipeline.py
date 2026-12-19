@@ -23,13 +23,14 @@ TESSDATA = os.environ.get("TESSDATA_PREFIX", "")
 DPI = 200
 
 LAT2CYR = str.maketrans("aceopxykmtbhABCEHKMOPTXY", "асеорхукмтвнАВСЕНКМОРТХУ")
+NOISE = ".,:;'’‘`\"|°”“«»"  # пунктуация и шум OCR вокруг числа или единицы
 NUM_RE = re.compile(r"^[-–]?\d+(?:[.,]\d+)?$")
 DOUBLE_RE = re.compile(r"^([-–]|\d+(?:[.,]\d+)?)/([-–]|\d+(?:[.,]\d+)?)$")
 
 
 def unit_of(tok):
     """Единица из токена OCR с учётом типичных искажений; None — не единица."""
-    raw = tok.lower().strip(".,:;'’`\"|")
+    raw = tok.lower().strip(NOISE)
     if "/" in raw.strip("/"):
         parts = [unit_of(x) for x in raw.split("/") if x]
         return "/".join(parts) if all(parts) else None
@@ -63,7 +64,7 @@ def unit_of(tok):
 
 
 def to_num(tok):
-    tok = tok.strip(".,:;'’`\"|")
+    tok = tok.strip(NOISE)
     if NUM_RE.match(tok):
         if re.match(r"^0\d+$", tok):  # потерянная запятая: «045» → 0,45
             tok = "0." + tok[1:]
@@ -160,7 +161,7 @@ def _parse_line(line):
     """Строка таблицы → список (имя, единица, количество). Пустой список — не строка с объёмом."""
     toks = line.split()
     for k in range(len(toks) - 1, 0, -1):
-        dm = DOUBLE_RE.match(toks[k].strip(".,:;'’`\"|"))
+        dm = DOUBLE_RE.match(toks[k].strip(NOISE))
         q = to_num(toks[k])
         if q is None and not dm:
             if re.search(r"[а-яёА-ЯЁ]{3,}", toks[k]):
@@ -210,7 +211,7 @@ def is_column_numbers(line):
     for n in re.findall(r"\d+", line):
         if int(n) == expected:
             expected += 1
-    return expected > 4
+    return expected > 4  # хотя бы 1-2-3-4 по порядку: в формах 6–9 граф, OCR может потерять часть номеров
 
 
 def parse_page(text):
@@ -357,7 +358,8 @@ def align(groups, rows, e, min_sim=0.95):
 
     Все модели читают страницу сверху вниз, поэтому i-я строка одной модели
     соответствует строке другой модели с тем же местом в последовательности.
-    Пара допустима, если строки похожи хотя бы по двум признакам из трёх.
+    Пара допустима при row_sim ≥ min_sim: почти одинаковое наименование, или наименование
+    похоже частично и совпали единица или количество. Результат не меняется при min_sim 0,8–1,0.
     """
     n, m = len(groups), len(rows)
     sim = [[max(row_sim(x, r) for x in g.values()) for r in rows] for g in groups]
