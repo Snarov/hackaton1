@@ -329,28 +329,60 @@ def name_sim(a, b):
     return fuzz.token_set_ratio(a["name"].lower().translate(LAT2CYR), b["name"].lower().translate(LAT2CYR))
 
 
+def row_sim(a, b):
+    """Похожесть строк двух моделей: наименование (0–1) + та же единица + то же количество."""
+    s = name_sim(a, b) / 100
+    if unit_family(a["unit"]) == unit_family(b["unit"]):
+        s += 0.3
+    if round(a["qty"], 6) == round(b["qty"], 6):
+        s += 0.5
+    elif digits(a["qty"]) == digits(b["qty"]):
+        s += 0.3
+    return s
+
+
+def align(groups, rows, e, min_sim=0.95):
+    """Добавляет строки модели e к группам с сохранением порядка (взвешенная LCS).
+
+    Все модели читают страницу сверху вниз, поэтому i-я строка одной модели
+    соответствует строке другой модели с тем же местом в последовательности.
+    Пара допустима, если строки похожи хотя бы по двум признакам из трёх.
+    """
+    n, m = len(groups), len(rows)
+    sim = [[max(row_sim(x, r) for x in g.values()) for r in rows] for g in groups]
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            best = max(dp[i + 1][j], dp[i][j + 1])
+            if sim[i][j] >= min_sim:
+                best = max(best, sim[i][j] + dp[i + 1][j + 1])
+            dp[i][j] = best
+    out, i, j = [], 0, 0
+    while i < n or j < m:
+        if i < n and j < m and sim[i][j] >= min_sim and dp[i][j] == sim[i][j] + dp[i + 1][j + 1]:
+            groups[i][e] = rows[j]
+            out.append(groups[i])
+            i, j = i + 1, j + 1
+        elif i < n and (j == m or dp[i][j] == dp[i + 1][j]):
+            out.append(groups[i])
+            i += 1
+        else:
+            out.append({e: rows[j]})
+            j += 1
+    return out
+
+
 def vote(lists, need=2, solo_known=0.75):
     """Строки нескольких моделей → итог.
 
-    Группа — строки разных моделей с похожим наименованием и той же единицей.
+    Группа — строки разных моделей на одном месте страницы (выравнивание по порядку).
     Количество, которое подтвердили need моделей, принимается. Строка одной модели
     принимается, если её наименование почти целиком из словаря и другие модели
     не дают для неё другого количества.
     """
     groups = []
     for e, rows in enumerate(lists):
-        for row in rows:
-            best, best_r = None, 0
-            for g in groups:
-                if e in g or any(unit_family(x["unit"]) != unit_family(row["unit"]) for x in g.values()):
-                    continue
-                r = max(name_sim(row, x) for x in g.values())
-                if r >= 75 and r > best_r:
-                    best, best_r = g, r
-            if best is None:
-                groups.append({e: row})
-            else:
-                best[e] = row
+        groups = align(groups, rows, e)
     out = []
     for g in groups:
         rows = list(g.values())
