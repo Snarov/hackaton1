@@ -256,7 +256,26 @@ def page_tables(img, fixed, kind, i):
         bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
-    return table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
+    per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
+    if kind == "vor" and qcol and bands and ncol:
+        per = [band_names(res, f, bands, ncol) for res, f in zip(per, fixed)]
+    return per
+
+
+def band_names(res, lines, bands, ncol):
+    """Наименование работы — весь текст графы «Наименование» её строки таблицы (между линейками):
+    многострочное наименование стоит и выше, и ниже строки текста с количеством."""
+    names = {}
+    for line in lines:
+        for t in line:
+            if t.y is not None and ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]:
+                names.setdefault(bisect.bisect(bands, t.y), []).append(t.text)
+    for rows in res.values():
+        for r in rows:
+            name = clean_name(names.get(bisect.bisect(bands, r["y"]), [])) if r.get("y") is not None else ""
+            if name:
+                r["name"] = name
+    return res
 
 
 def in_column(res, col):
@@ -670,7 +689,7 @@ def extract(lines, kind, i, right=None, mcol=None, ncol=None):
         for k, name, u, q, _, qt, _ in parse_page(lines, right):
             res["needed" if k == "needed" else "works"].append(
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
-                 "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
+                 "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2, "y": qt.y})
     elif kind == "so":
         for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True, ncol=ncol):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
