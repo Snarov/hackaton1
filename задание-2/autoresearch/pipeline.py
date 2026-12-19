@@ -12,29 +12,41 @@ import json
 import os
 import re
 import sys
+from collections import namedtuple
 
 import cv2
 import numpy as np
 import pymupdf
 import tesserocr
+from rapidfuzz import fuzz
 from PIL import Image
 
 TESSDATA = os.environ.get("TESSDATA_PREFIX", "")
 DPI = 200
 
 LAT2CYR = str.maketrans("aceopxykmtbhABCEHKMOPTXY", "асеорхукмтвнАВСЕНКМОРТХУ")
+NOISE = ".,:;'’‘`\"|°”“«»"  # пунктуация и шум OCR вокруг числа или единицы
 NUM_RE = re.compile(r"^[-–]?\d+(?:[.,]\d+)?$")
 DOUBLE_RE = re.compile(r"^([-–]|\d+(?:[.,]\d+)?)/([-–]|\d+(?:[.,]\d+)?)$")
 
 
 def unit_of(tok):
     """Единица из токена OCR с учётом типичных искажений; None — не единица."""
-    raw = tok.lower().strip(".,:;'’`\"|")
+    raw = tok.lower().strip(NOISE)
+    if "/" in raw.strip("/"):
+        parts = [unit_of(x) for x in raw.split("/") if x]
+        return "/".join(parts) if all(parts) else None
     if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw"):
         return "шт"
     if raw in ("№", "n°"):
         return "м?"  # Tesseract читает «м²» и «м³» одинаково, как «№»: решает вид работы
-    t = re.sub(r"[^а-яёa-z0-9?²³/]", "", raw.translate(LAT2CYR))
+    cyr = raw.translate(LAT2CYR)
+    sup = re.fullmatch(r"\$?м\$?([23])\$?", cyr)
+    if sup:
+        return "м" + sup.group(1)  # надстрочный индекс в рамке «$»: «$M2$»
+    if re.fullmatch(r"\$?м[р$]+|\$м\$?", cyr):
+        return "м?"  # индекс без цифры («M$», «MP$»): м² или м³, решает вид работы
+    t = re.sub(r"[^а-яёa-z0-9?²³/]", "", cyr)
     if t.startswith("км") and ("ка" in t or "кд" in t):
         return "км.каб"
     if re.match(r"^км[тм]р", t):
@@ -43,11 +55,13 @@ def unit_of(tok):
         return "стр.дл"
     if t.startswith("кмлен"):
         return "км"
-    if "/" in t:
-        parts = [unit_of(x) for x in t.split("/")]
-        return "/".join(parts) if all(parts) else None
     table = {"км": "км", "м": "м", "м2": "м2", "м?": "м2", "м²": "м2", "м3": "м3", "м³": "м3", "мз": "м3",
-             "кг": "кг", "участок": "участок", "стрдл": "стр.дл", "компл": "компл", "ит": "шт", "шм": "шт"}
+             "кг": "кг", "к2": "кг", "ке": "кг", "участок": "участок", "стрдл": "стр.дл", "компл": "компл",
+             "ит": "шт", "шм": "шт",
+             # прочие единицы ОКЕИ и ГЭСН и их написания: «п.м», «пог.м», «кв.м», «к-т», «маш.-ч»
+             "пм": "м", "погм": "м", "мп": "м", "мпог": "м", "квм": "м2", "кубм": "м3", "т": "т", "тн": "т",
+             "л": "л", "га": "га", "кт": "компл", "комп": "компл", "комплект": "компл", "пара": "пара",
+             "упак": "упак", "рул": "рулон", "рулон": "рулон", "ед": "ед", "машч": "маш.ч", "челч": "чел.ч"}
     if t in table:
         return table[t]
     if t.startswith("шт") or t in ("шп", "шн", "ш"):
@@ -56,7 +70,7 @@ def unit_of(tok):
 
 
 def to_num(tok):
-    tok = tok.strip(".,:;'’`\"|")
+    tok = tok.strip(NOISE)
     if NUM_RE.match(tok):
         if re.match(r"^0\d+$", tok):  # потерянная запятая: «045» → 0,45
             tok = "0." + tok[1:]
@@ -100,14 +114,116 @@ def remove_lines(img):
     return Image.fromarray(255 - text)
 
 
+def column_edges(img):
+    """Границы граф таблицы (доли ширины): вертикальные линии длиннее четверти листа.
+
+    Линии граф таблиц по ГОСТ 21.110 идут через большую часть листа, а линии
+    основной надписи (штампа) короче: штамп занимает около 55 мм из 297.
+    """
+    a = np.array(img)
+    h, w = a.shape
+    bw = cv2.adaptiveThreshold(a, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, h // 20)))
+    groups = []
+    for x in np.where(v.any(axis=0))[0]:  # соседние столбцы пикселей — одна линия (толщина, перекос скана)
+        if groups and x - groups[-1][-1] <= 3:
+            groups[-1].append(x)
+        else:
+            groups.append([x])
+    return [float(np.mean(g)) / w for g in groups if v[:, g].any(axis=1).sum() >= h / 4]
+
+
+QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
+MARK_HEAD = re.compile(r"^(?:тип|марк)")  # «Тип, марка, обозначение документа» (СО по ГОСТ 21.110)
+NAME_HEAD = re.compile(r"^наимен")  # «Наименование и техническая характеристика»
+
+
+def header_column(engine_lines, edges, head):
+    """Графа по слову шапки в любой модели.
+
+    Шапка стоит над телом таблицы, поэтому слово ищется только до первой строки
+    с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
+    """
+    for lines in engine_lines:
+        for line in lines:
+            if parse_line(line):
+                break
+            for t in line:
+                if head.match(t.text.lower().translate(LAT2CYR)):
+                    x = (t.x0 + t.x1) / 2
+                    lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
+                    if lo and hi:
+                        return lo[-1], hi[0]
+    return None
+
+
+def in_column(res, col):
+    return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
+
+
+def table_rows(lines, kind, i, edges, qcol, mcol=None):
+    """Строки таблицы одной модели: количество — только из графы «Кол-во».
+
+    Числа правее графы по шапке — масса, примечание — не принимаются за количество.
+    Иначе графа — та, где количество у большинства строк. Графа по шапке принимается,
+    если даёт не меньше строк, чем графа большинства (защита от ошибочно найденной шапки).
+    """
+    major = in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
+    if qcol:
+        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol), qcol)
+        if sum(map(len, res.values())) >= sum(map(len, major.values())):
+            return res
+    return major
+
+
+def in_qty_column(res, edges):
+    """Оставляет строки, у которых количество стоит в той же графе, что у большинства строк листа.
+
+    Число в другой графе — не объём: например, номер километра в заголовке раздела
+    посреди графы наименования. Нет сетки или мало строк — фильтра нет.
+    """
+    xs = sorted(r["x"] for rows in res.values() for r in rows)
+    if len(xs) < 3:
+        return res
+    m = xs[len(xs) // 2]
+    lo, hi = [e for e in edges if e <= m], [e for e in edges if e > m]
+    if not lo or not hi:
+        return res
+    return in_column(res, (lo[-1], hi[0]))
+
+
 TESS_FAST = os.path.join(os.path.dirname(TESSDATA.rstrip("/")), "tessdata_fast") + "/"
 _PP = []
 
+# Слово OCR: текст, уверенность модели (0–1, у каждой модели своя шкала), края по x в долях ширины листа
+Tok = namedtuple("Tok", "text conf x0 x1")
+
+
+class Lines(list):
+    """Строки слов OCR; vertical — доля вертикальных фрагментов текста (признак неверного поворота листа)."""
+    vertical = 0.0
+
+
+def as_text(lines):
+    return "\n".join(" ".join(t.text for t in line) for line in lines)
+
 
 def ocr(img, path=None):
+    """Tesseract: строки из слов с уверенностью и положением."""
+    level = tesserocr.RIL.WORD
+    lines, w = [], img.width
     with tesserocr.PyTessBaseAPI(path=path or TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
         api.SetImage(img)
-        return api.GetUTF8Text()
+        api.Recognize()
+        for it in tesserocr.iterate_level(api.GetIterator(), level):
+            if it.IsAtBeginningOf(tesserocr.RIL.TEXTLINE) or not lines:
+                lines.append([])
+            text = it.GetUTF8Text(level)
+            if not text or not text.strip():
+                continue
+            x0, _, x1, _ = it.BoundingBox(level)
+            lines[-1].append(Tok(text.strip(), it.Confidence(level) / 100, x0 / w, x1 / w))
+    return lines
 
 
 def ocr_pp(img):
@@ -120,19 +236,32 @@ def ocr_pp(img):
             "Global.log_level": "error"}))
     r = _PP[0](np.array(img.convert("RGB")))
     if r.txts is None:
-        return ""
-    items = []
-    for box, txt in zip(r.boxes, r.txts):
-        ys = [p[1] for p in box]
-        items.append(((min(ys) + max(ys)) / 2, min(p[0] for p in box), max(ys) - min(ys), txt))
+        return Lines()
+    items, w = [], img.width
+    long_boxes = [(max(p[0] for p in b) - min(p[0] for p in b), max(p[1] for p in b) - min(p[1] for p in b))
+                  for b, t in zip(r.boxes, r.txts) if len(t.strip()) >= 3]  # одна цифра — узкая рамка и в строке
+    for box, txt, score in zip(r.boxes, r.txts, r.scores):
+        ys, xs = [float(p[1]) for p in box], [float(p[0]) for p in box]
+        items.append(((min(ys) + max(ys)) / 2, min(xs), max(xs), max(ys) - min(ys), txt, float(score)))
     items.sort()
     lines = []
-    for yc, x, h, txt in items:
+    for yc, x0, x1, h, txt, score in items:
         if lines and abs(yc - lines[-1]["y"]) < 0.5 * max(h, lines[-1]["h"]):
-            lines[-1]["parts"].append((x, txt))
+            lines[-1]["parts"].append((x0, x1, txt, score))
         else:
-            lines.append({"y": yc, "h": h, "parts": [(x, txt)]})
-    return "\n".join(" ".join(t for _, t in sorted(ln["parts"])) for ln in lines)
+            lines.append({"y": yc, "h": h, "parts": [(x0, x1, txt, score)]})
+    out = Lines()
+    # доля — по листу с текстом: на почти пустом листе пара боковых граф рамки ничего не значит
+    out.vertical = sum(h > w_ for w_, h in long_boxes) / len(long_boxes) if len(long_boxes) >= 10 else 0.0
+    for ln in lines:
+        toks = []
+        for x0, x1, txt, score in sorted(ln["parts"]):
+            n = max(len(txt), 1)  # положение слова внутри фрагмента — по доле символов
+            for m in re.finditer(r"\S+", txt):
+                toks.append(Tok(m.group(), score, (x0 + (x1 - x0) * m.start() / n) / w,
+                                (x0 + (x1 - x0) * m.end() / n) / w))
+        out.append(toks)
+    return out
 
 
 # Работы, которые по ГЭСН измеряются площадью: планировка, покрытия, укладка, посев, окраска
@@ -145,20 +274,22 @@ def resolve_unit(name, u):
     return "м2" if AREA_WORK.search(name) else "м3"
 
 
-def parse_line(line):
-    return [(n, resolve_unit(n, u), q) for n, u, q in _parse_line(line)]
+def parse_line(words):
+    """Строка таблицы (слова Tok) → список (имя, единица, количество, слово количества)."""
+    return [(n, u, q, words[k]) for n, u, q, k in _parse_tokens([t.text for t in words])]
 
 
-def _parse_line(line):
-    """Строка таблицы → список (имя, единица, количество). Пустой список — не строка с объёмом."""
-    toks = line.split()
+def _parse_tokens(toks):
+    """Строка таблицы → список (имя, единица, количество, номер слова количества). Пусто — не строка с объёмом."""
     for k in range(len(toks) - 1, 0, -1):
-        dm = DOUBLE_RE.match(toks[k].strip(".,:;'’`\"|"))
+        dm = DOUBLE_RE.match(toks[k].strip(NOISE))
         q = to_num(toks[k])
         if q is None and not dm:
-            if re.search(r"[а-яёА-ЯЁ]{3,}", toks[k]):
-                return []  # после количества не бывает слов: число в середине строки — не объём
             continue
+        if dm and k >= 2 and unit_of(toks[k - 2]) and unit_of(toks[k - 1]) and "/" not in toks[k - 2] + toks[k - 1]:
+            # двойное значение при двойной единице без «/» («шт. м² 8/2»: слэш потерян при OCR)
+            name, units = clean_name(toks[:k - 2]), (unit_of(toks[k - 2]), unit_of(toks[k - 1]))
+            return [(name, uu, float(v.replace(",", ".")), k) for uu, v in zip(units, dm.groups()) if v not in "-–"]
         for w in (2, 1):
             if k - w < 0:
                 continue
@@ -167,10 +298,10 @@ def _parse_line(line):
                 name = clean_name(toks[:k - w])
                 if dm and "/" in u:
                     units, vals = u.split("/"), dm.groups()
-                    return [(name, uu, float(v.replace(",", "."))) for uu, v in zip(units, vals) if v not in "-–"]
+                    return [(name, uu, float(v.replace(",", ".")), k) for uu, v in zip(units, vals) if v not in "-–"]
                 if dm:
-                    return [(name, u, float(v.replace(",", "."))) for v in dm.groups() if v not in "-–"]
-                return [(name, u, q)]
+                    return [(name, u, float(v.replace(",", ".")), k) for v in dm.groups() if v not in "-–"]
+                return [(name, u, q, k)]
         return []
     return []
 
@@ -187,20 +318,66 @@ CIPHER_RE = re.compile(r"\b\d{2,}-\d{2,}-[А-ЯЁA-Z]{2,}")
 
 def is_stamp(line):
     """Строка основной надписи по ГОСТ: шифр документа или 2+ слова граф штампа."""
-    low = line.lower()
-    words = set(re.findall(r"[\w.№]+", low))
+    words = set(re.findall(r"[\w.№]+", line.lower()))
     return bool(CIPHER_RE.search(line)) or sum(w in words for w in STAMP_WORDS) >= 2
 
 
 HEADER_WORDS = ("тип, марка", "единица", "масса", "примечан", "опросного", "поставщик", "изме-", "обозначение")
 
 
-def parse_page(text):
-    """Строки страницы: (вид, имя, единица, количество, предшествующий текст)."""
+def is_column_numbers(line):
+    """Строка нумерации граф под шапкой формы («1 2 3 4 … 9»): номера по порядку, слов нет."""
+    if re.search(r"[A-Za-zА-Яа-яЁё]{3,}", line):
+        return False
+    expected = 1
+    for n in re.findall(r"\d+", line):
+        if int(n) == expected:
+            expected += 1
+    return expected > 4  # хотя бы 1-2-3-4 по порядку: в формах 6–9 граф, OCR может потерять часть номеров
+
+
+DOC_ABBR = {"ТУ", "ГОСТ", "СТБ", "ОСТ", "СТО"}  # обозначения нормативных документов пишутся кириллицей
+
+
+def has_pos(texts):
+    """В начале строки, до первого слова, стоит номер позиции («1.2», «12» с потерянной точкой)."""
+    for t in texts:
+        if len(re.findall(r"[а-яёА-ЯЁA-Za-z]", t)) >= 2:
+            return False
+        if re.fullmatch(r"\d+(?:[.,]\d+)*\.?", t):
+            return True
+    return False
+
+
+def clean_mark(tokens):
+    """Марка из слов графы «Тип, марка» без шума OCR.
+
+    Латинские двойники кириллицы переводятся в кириллицу в обозначениях документов
+    («TY» → «ТУ») и в словах, где уже есть кириллица («ПyГB» → «ПуГВ»): смесь алфавитов
+    внутри слова — ошибка OCR. Чисто латинские слова («LC/UPC», «SDR») не трогаются.
+    """
+    toks = [t.translate(LAT2CYR) if t.translate(LAT2CYR) in DOC_ABBR or re.search(r"[а-яёА-ЯЁ]", t) else t
+            for t in tokens]
+    if not any(len(re.findall(r"\w", t)) >= 2 for t in toks):
+        return ""  # одни одиночные знаки — пятна и засечки, а не марка
+    return " ".join(toks).strip(NOISE + " -–—")
+
+
+def parse_page(lines, right=None, mcol=None):
+    """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
+
+    Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
+    многострочной позиции — из её первой строки, той, что начинается с номера позиции.
+    """
     out, needed, pending = [], False, []
-    for line in text.splitlines():
+    for words in lines:
+        line = " ".join(t.text for t in words)
         low = line.lower()
-        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2:
+        in_mark = (lambda t: mcol[0] <= (t.x0 + t.x1) / 2 < mcol[1]) if mcol else (lambda t: False)
+        mark = clean_mark([t.text for t in words if in_mark(t)])
+        words = [t for t in words if not in_mark(t)]
+        pos = has_pos([t.text for t in words])
+        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
             pending = []
             continue  # шапка таблицы
         if is_stamp(line):
@@ -209,21 +386,26 @@ def parse_page(text):
             needed = True
             pending = []
             continue
-        rows = parse_line(line)
+        rows = parse_line([t for t in words if right is None or (t.x0 + t.x1) / 2 < right])
+        line = " ".join(t.text for t in words)
         if not rows:
-            words = re.findall(r"[А-ЯЁ][а-яё]{4,}", line)
-            if needed and words and not line.strip().startswith(("-", "–")):
+            # перечень «потребного количества» — перечисление, его элементы начинаются с тире
+            # (ГОСТ 2.105, п. 6.2.4); строка текста без тире — конец перечня
+            if needed and re.search(r"[А-ЯЁ][а-яё]{4,}", line) and not line.strip().startswith(("-", "–")):
                 needed = False
             txt = clean_name(line.split())
             if txt and is_caps_header(txt):
                 pending = []  # заголовок раздела не входит в наименование позиции
-            elif txt:
-                pending.append(txt)
+            elif txt or mark:
+                pending.append((txt, mark, pos))
             continue
-        for name, u, q in rows:
+        for name, u, q, qt in rows:
             if is_caps_header(name):
                 continue
-            out.append(("needed" if needed else "rows", name, u, q, " ".join(pending)))
+            first = [m for _, m, p in pending + [(name, mark, pos)] if p]
+            row_mark = first[-1] if first else mark or next((m for _, m, _ in pending if m), "")
+            before = " ".join(t for t, _, _ in pending if t)
+            out.append(("needed" if needed else "rows", name, u, q, before, qt, row_mark))
         pending = []
     return out
 
@@ -282,13 +464,21 @@ def fix_word(tok):
     return pre + best + post
 
 
-def fix_text(text):
-    return "\n".join(" ".join(fix_word(t) for t in line.split()) for line in text.splitlines())
+def fix_text(lines):
+    return [[t._replace(text=fix_word(t.text)) for t in line] for line in lines]
 
 
 def known_share(name):
-    words = [w.lower() for w in re.findall(r"[А-Яа-яЁё]{3,}", name)]
-    return sum(known(w) for w in words) / len(words) if words else 0.0
+    """Доля слов наименования из словаря.
+
+    Аббревиатуры капсом («ЗПТ», «ККС») — не слова и не в счёт, если наименование набрано
+    в смешанном регистре (целиком капсом пишут и обычные слова). Если остались одни
+    аббревиатуры — считаются все слова.
+    """
+    words = re.findall(r"[А-Яа-яЁё]{3,}", name)
+    if re.search(r"[а-яё]", name):
+        words = [w for w in words if not (w.isupper() and len(w) <= 6)] or words
+    return sum(known(w.lower()) for w in words) / len(words) if words else 0.0
 
 
 def classify(text):
@@ -300,50 +490,112 @@ def classify(text):
     return None
 
 
-def extract(text, kind, i):
+def extract(lines, kind, i, right=None, mcol=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
-        for k, name, u, q, _ in parse_page(text):
+        for k, name, u, q, _, qt, _ in parse_page(lines, right):
             res["needed" if k == "needed" else "works"].append(
-                {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i})
+                {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
+                 "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before in parse_page(text):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
             else:  # продолжение многострочного наименования
                 pos, nm = "", (before + " " + name).strip()
-            res["materials"].append({"pos": pos, "name": nm, "mark": "", "unit": u, "qty": q, "page": i})
+            res["materials"].append({"pos": pos, "name": nm, "mark": mark, "unit": u, "qty": q, "page": i,
+                                     "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     return res
 
 
 def name_sim(a, b):
-    from rapidfuzz import fuzz
-    return fuzz.token_set_ratio(a["name"].lower().translate(LAT2CYR), b["name"].lower().translate(LAT2CYR))
+    """Похожесть наименований вместе с маркой: модель может отнести слово к любой из двух граф."""
+    ta, tb = (f'{r["name"]} {r.get("mark", "")}'.lower().translate(LAT2CYR) for r in (a, b))
+    return fuzz.token_set_ratio(ta, tb)
+
+
+def row_sim(a, b):
+    """Похожесть строк двух моделей: наименование (0–1) + та же единица + то же количество."""
+    s = name_sim(a, b) / 100
+    if unit_family(a["unit"]) == unit_family(b["unit"]):
+        s += 0.3
+    if round(a["qty"], 6) == round(b["qty"], 6):
+        s += 0.5
+    elif digits(a["qty"]) == digits(b["qty"]):
+        s += 0.3
+    return s
+
+
+def align(groups, rows, e, min_sim=0.95):
+    """Добавляет строки модели e к группам с сохранением порядка (взвешенная LCS).
+
+    Все модели читают страницу сверху вниз, поэтому i-я строка одной модели
+    соответствует строке другой модели с тем же местом в последовательности.
+    Пара допустима при row_sim ≥ min_sim: почти одинаковое наименование, или наименование
+    похоже частично и совпали единица или количество. Результат не меняется при min_sim 0,8–1,0.
+    """
+    n, m = len(groups), len(rows)
+    sim = [[max(row_sim(x, r) for x in g.values()) for r in rows] for g in groups]
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            best = max(dp[i + 1][j], dp[i][j + 1])
+            if sim[i][j] >= min_sim:
+                best = max(best, sim[i][j] + dp[i + 1][j + 1])
+            dp[i][j] = best
+    out, i, j = [], 0, 0
+    while i < n or j < m:
+        if i < n and j < m and sim[i][j] >= min_sim and dp[i][j] == sim[i][j] + dp[i + 1][j + 1]:
+            groups[i][e] = rows[j]
+            out.append(groups[i])
+            i, j = i + 1, j + 1
+        elif i < n and (j == m or dp[i][j] == dp[i + 1][j]):
+            out.append(groups[i])
+            i += 1
+        else:
+            out.append({e: rows[j]})
+            j += 1
+    return out
+
+
+ENGINES = ("tesseract_fast", "tesseract_best", "ppocr_v5")
+# Независимые голоса: обе модели Tesseract читают одно очищенное изображение родственной сетью
+# и ошибаются одинаково, поэтому их согласие — один голос, а не два
+FAMILY = (0, 0, 1)
+# счётные единицы ОКЕИ и ведомостей (штука, комплект, пара, упаковка, рулон, единица, набор, место,
+# узел, секция, экземпляр; измерительный участок, строительная длина кабеля): количество целое
+COUNTABLE = {"шт", "компл", "пара", "упак", "рулон", "ед", "набор", "место", "узел", "секция", "экз",
+             "участок", "стр.дл"}
 
 
 def vote(lists, need=2, solo_known=0.75):
     """Строки нескольких моделей → итог.
 
-    Группа — строки разных моделей с похожим наименованием и той же единицей.
-    Количество, которое подтвердили need моделей, принимается. Строка одной модели
-    принимается, если её наименование почти целиком из словаря и другие модели
-    не дают для неё другого количества.
+    Группа — строки разных моделей на одном месте страницы (выравнивание по порядку).
+    Количество, которое подтвердили need моделей, принимается, если ему не противоречит
+    независимая модель (другое семейство, FAMILY). Если модели разошлись и большинства
+    нет или семейства спорят, сначала отбрасываются невозможные чтения (дробное
+    количество при счётной единице), при тех же цифрах берётся меньшее (потерянная
+    запятая), иначе — количество модели, которая в нём относительно увереннее: шкалы
+    уверенности у моделей разные, поэтому сравнивается ранг слова среди количеств той
+    же модели на странице. Строка одной модели принимается, если её наименование почти
+    целиком из словаря.
+
+    У каждой строки итога — источник: models (какие модели прочли это количество) и
+    decision («большинство» независимых семейств, «одно семейство» — согласны только модели
+    Tesseract, «запятая», «уверенность», «спор», «одна модель»). Строки не большинством —
+    кандидаты для запасного пути (LLM), их доля — мера доли LLM.
     """
     groups = []
     for e, rows in enumerate(lists):
-        for row in rows:
-            best, best_r = None, 0
-            for g in groups:
-                if e in g or any(unit_family(x["unit"]) != unit_family(row["unit"]) for x in g.values()):
-                    continue
-                r = max(name_sim(row, x) for x in g.values())
-                if r >= 75 and r > best_r:
-                    best, best_r = g, r
-            if best is None:
-                groups.append({e: row})
-            else:
-                best[e] = row
+        groups = align(groups, rows, e)
+    confs = [sorted(r.get("conf", 0) for r in rows) for rows in lists]
+
+    def rank(e, r):  # доля количеств модели e на странице, прочитанных менее уверенно
+        c, cs = r.get("conf", 0), confs[e]
+        return (sum(x < c for x in cs) + 0.5 * sum(x == c for x in cs)) / len(cs)
+
     out = []
     for g in groups:
         rows = list(g.values())
@@ -355,17 +607,52 @@ def vote(lists, need=2, solo_known=0.75):
             agree = [r for r in rows if round(r["qty"], 6) == min(by_qty)]  # потерянная запятая: 105 → 10,5
             agree += [r for r in rows if r not in agree]
         pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
-        units = [r["unit"] for r in rows]
-        unit = max(set(units), key=lambda u: (units.count(u) + (u != "м"), u))  # м² и м³ точнее «м» без индекса
-        if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
-            out.append(dict(pick(agree), unit=unit, qty=agree[0]["qty"]))
+        src = lambda q: [ENGINES[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)]
+        marks = [r["mark"] for r in rows if r.get("mark")]
+        mark = {"mark": max(marks, key=lambda m: sum(fuzz.ratio(m, o) for o in marks))} if marks else {}
+        fams = lambda q: {FAMILY[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)}
+        disputed = len(agree) >= need and len(fams(qty)) == 1 and any(fams(q) - fams(qty) for q in by_qty)
+        if disputed:  # согласны модели одного семейства, независимая модель читает другое
+            unit = pick_unit([r["unit"] for r in rows], agree[0]["name"])
+            cand = [q for q in by_qty if unit not in COUNTABLE or q == int(q)] or list(by_qty)
+            if len({digits(q) for q in cand}) == 1:
+                q = min(cand)  # потерянная запятая
+            else:
+                q = max(cand, key=lambda c: max(rank(e, r) for e, r in g.items() if round(r["qty"], 6) == c))
+            best = pick(by_qty[q])
+            out.append(dict(best, unit=unit, qty=best["qty"], models=src(q), decision="спор", **mark))
+        elif len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
+            best, q = pick(agree), agree[0]["qty"]
+            decision = ("запятая" if len(src(q)) < need else "большинство" if len(fams(q)) > 1 else "одно семейство")
+            out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=q, models=src(q),
+                            decision=decision, **mark))
+        elif len(rows) >= need:
+            ranked = sorted(((rank(e, r), r) for e, r in g.items()), key=lambda t: t[0], reverse=True)
+            if ranked[0][0] > ranked[1][0]:
+                top = ranked[0][1]
+                out.append(dict(pick(rows), unit=pick_unit([r["unit"] for r in rows], top["name"]), qty=top["qty"],
+                                models=src(top["qty"]), decision="уверенность", **mark))
         elif len(rows) == 1 and known_share(rows[0]["name"]) >= solo_known:
-            out.append(rows[0])
+            out.append(dict(rows[0], unit=pick_unit([rows[0]["unit"]], rows[0]["name"]), models=src(rows[0]["qty"]),
+                            decision="одна модель"))
     return out
 
 
+def pick_unit(units, name):
+    """Единица группы. м² и м³, прочитанные явно, точнее «м?» (индекс не прочитан), а «м?» точнее «м»."""
+    if all(unit_family(u) == "м" for u in units):
+        idx = [u for u in units if u in ("м2", "м3")]
+        if idx and idx.count("м2") != idx.count("м3"):
+            return max(("м2", "м3"), key=idx.count)
+        if idx or "м?" in units:
+            return resolve_unit(name, "м?")  # индекс не прочитан или модели спорят: решает вид работы
+        return "м"
+    units = [resolve_unit(name, u) for u in units]
+    return max(set(units), key=lambda u: (units.count(u) + (u != "м"), u))
+
+
 def unit_family(u):
-    return "м" if u in ("м", "м2", "м3") else u
+    return "м" if u in ("м", "м2", "м3", "м?") else u
 
 
 def digits(q):
@@ -377,15 +664,40 @@ def main(pdf_path, out_path):
     result = {"materials": [], "works": [], "needed": []}
     for i, page in enumerate(doc, start=1):
         img = orient(render(page))
-        clean = remove_lines(img)
-        t_fast = ocr(clean, TESS_FAST)
-        kind = classify(fix_text(t_fast))
+        # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
+        # у Tesseract) и на шумном скане читает шапку лучше; Tesseract — только на листах таблиц
+        t_pp = ocr_pp(img)
+        kind = classify(as_text(fix_text(t_pp)))
+        if t_pp.vertical > 0.5:
+            # большая часть строк текста вертикальна: поворот листа по OSD неверен
+            # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе).
+            # Берётся поворот, после которого текст горизонтален и тип листа определяется
+            turns = [(img.rotate(deg, expand=True),) for deg in (90, 270)]
+            turns = [(im, t2, classify(as_text(fix_text(t2)))) for (im,) in turns for t2 in (ocr_pp(im),)]
+            turns = [t for t in turns if t[2] and t[1].vertical < 0.5]
+            if turns:
+                img, t_pp, kind = min(turns, key=lambda t: t[1].vertical)
         if kind is None:
             continue
-        texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
-        per_engine = [extract(fix_text(t), kind, i) for t in texts]
+        clean = remove_lines(img)
+        texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
+        edges = column_edges(img)
+        fixed = [fix_text(t) for t in texts]
+        qcol = header_column(fixed, edges, QTY_HEAD)
+        mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
+        ncol = header_column(fixed, edges, NAME_HEAD)
+        if mcol and ncol and mcol[0] <= ncol[0]:
+            mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
+        per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
+    rows = [r for cat in ("materials", "works") for r in result[cat]]
+    decisions = {}
+    for r in rows:
+        decisions[r["decision"]] = decisions.get(r["decision"], 0) + 1
+    # сводка по материалам и работам (не строкам таблиц): строки не большинством — кандидаты для LLM
+    result["stats"] = {"rows": len(rows), "decisions": decisions,
+                       "no_majority_share": round(1 - decisions.get("большинство", 0) / len(rows), 4) if rows else 0.0}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
 
