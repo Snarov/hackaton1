@@ -135,6 +135,7 @@ def column_edges(img):
 
 QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
 MARK_HEAD = re.compile(r"^(?:тип|марк)")  # «Тип, марка, обозначение документа» (СО по ГОСТ 21.110)
+NAME_HEAD = re.compile(r"^наимен")  # «Наименование и техническая характеристика»
 
 
 def header_column(engine_lines, edges, head):
@@ -677,6 +678,8 @@ def main(pdf_path, out_path):
         fixed = [fix_text(t) for t in texts]
         qcol = header_column(fixed, edges, QTY_HEAD)
         mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
+        if mcol and mcol == header_column(fixed, edges, NAME_HEAD):
+            mcol = None  # «Тип, марка» и «Наименование» — разные графы: слово шапки найдено неточно
         per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
