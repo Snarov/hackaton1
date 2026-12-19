@@ -85,5 +85,26 @@ services:
     stop_signal: SIGINT
     restart: unless-stopped
 
+  # Калибровочный оценщик второго задания (HTTP API на 127.0.0.1:9200): «номер задания + ответ → оценка».
+  # Эталоны — папка ${SCORE_ETALONS} на сервере (<задание>.json, только у организаторов). Лимиты — ["оценщик"] в config.toml.
+  # По желанию: docker compose --profile score up -d. Снаружи — через nginx или ssh -L 9200:127.0.0.1:9200.
+  score:
+    profiles: ["score"]
+    image: python:3.13-slim
+    network_mode: host
+    working_dir: /app
+    command: >
+      sh -c "pip install -q --no-cache-dir rapidfuzz==4.0.1 &&
+      python deploy/score_server.py --etalons /etalons --keys /keys/keys.tsv --host 127.0.0.1 --port 9200 --logs /logs"
+    volumes:
+      - ./score_server.py:/app/deploy/score_server.py:ro
+      - ../задание-2/autoresearch/evaluate.py:/app/задание-2/autoresearch/evaluate.py:ro
+      - ../config.toml:/app/config.toml:ro
+      - ${SCORE_ETALONS:-./etalons}:/etalons:ro
+      - ./keys:/keys:ro
+      - ./logs:/logs
+    stop_signal: SIGINT
+    restart: unless-stopped
+
 volumes:
   nginx-logs:
