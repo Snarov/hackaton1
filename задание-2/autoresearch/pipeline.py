@@ -164,15 +164,15 @@ def table_rows(lines, kind, i, edges, qcol, mcol=None):
     """Строки таблицы одной модели: количество — только из графы «Кол-во».
 
     Числа правее графы по шапке — масса, примечание — не принимаются за количество.
-    Графа по шапке принимается, если после этого в ней стоит количество хотя бы одной
-    строки (защита от ошибочно найденной шапки). Иначе графа — та, где количество
-    у большинства строк.
+    Иначе графа — та, где количество у большинства строк. Графа по шапке принимается,
+    если даёт не меньше строк, чем графа большинства (защита от ошибочно найденной шапки).
     """
+    major = in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
     if qcol:
         res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol), qcol)
-        if any(res.values()):
+        if sum(map(len, res.values())) >= sum(map(len, major.values())):
             return res
-    return in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
+    return major
 
 
 def in_qty_column(res, edges):
