@@ -23,7 +23,7 @@ HERE = Path(__file__).resolve().parent
 PIPELINE = HERE / "pipeline.py"
 OUT = HERE / "out"
 
-DEV_DOCS = ["vok"]          # набор для настройки
+DEV_DOCS = ["vok", "ovos", "ovos_scan"]  # набор для настройки (ovos — решение человека 19.12)
 TIME_BUDGET = 300           # секунд на документ; дольше — провал
 NAME_MIN_RATIO = 70         # порог похожести наименований
 

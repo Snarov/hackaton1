@@ -173,16 +173,16 @@ def in_column(res, col):
     return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
 
 
-def table_rows(lines, kind, i, edges, qcol, mcol=None):
+def table_rows(lines, kind, i, edges, qcol, mcol=None, ncol=None):
     """Строки таблицы одной модели: количество — только из графы «Кол-во».
 
     Числа правее графы по шапке — масса, примечание — не принимаются за количество.
     Иначе графа — та, где количество у большинства строк. Графа по шапке принимается,
     если даёт не меньше строк, чем графа большинства (защита от ошибочно найденной шапки).
     """
-    major = in_qty_column(extract(lines, kind, i, mcol=mcol), edges)
+    major = in_qty_column(extract(lines, kind, i, mcol=mcol, ncol=ncol), edges)
     if qcol:
-        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol), qcol)
+        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol, ncol=ncol), qcol)
         if sum(map(len, res.values())) >= sum(map(len, major.values())):
             return res
     return major
@@ -375,12 +375,22 @@ def clean_mark(tokens):
     return " ".join(toks).strip(NOISE + " -–—")
 
 
-def parse_page(lines, right=None, mcol=None):
+def starts_item(txt, pos):
+    """Строка начинает позицию: номер позиции или заглавная буква. Продолжение наименования
+    пишется со строчной, с цифры, с кавычки или скобки («полноразмерная USB», «178гр/178гр…»)."""
+    return pos or (txt[:1].isalpha() and txt[:1].isupper())
+
+
+def parse_page(lines, right=None, mcol=None, items=False, ncol=None):
     """Строки страницы: (вид, имя, единица, количество, предшествующий текст, слово количества, марка).
 
     Слова графы «Тип, марка» (mcol) не входят в наименование, а идут в марку. Марка
     многострочной позиции — из её первой строки, той, что начинается с номера позиции.
+    items — спецификация: позиция собирается из своих строк (количество может стоять в первой
+    строке или в последней), см. parse_items.
     """
+    if items:
+        return parse_items(lines, right, mcol, ncol)
     out, needed, pending = [], False, []
     for words in lines:
         line = " ".join(t.text for t in words)
@@ -419,6 +429,57 @@ def parse_page(lines, right=None, mcol=None):
             before = " ".join(t for t, _, _ in pending if t)
             out.append(("needed" if needed else "rows", name, u, q, before, qt, row_mark))
         pending = []
+    return out
+
+
+def parse_items(lines, right, mcol, ncol=None):
+    """Позиции спецификации: первая строка — с номера позиции или с заглавной буквы, следующие
+    строки со строчной (цифры, кавычки) — продолжение той же позиции, даже если в продолжении
+    стоят единица и количество. Наименование — весь текст позиции из графы «Наименование»
+    (ncol, если найдена по шапке): шифр штампа, поставщик и код из других граф в него не входят.
+    Марка — первая непустая."""
+    out, cur = [], None
+
+    def emit():
+        if cur and cur["rows"]:
+            name = " ".join(t for t in cur["texts"] if t)
+            mark = next((m for m in cur["marks"] if m), "")
+            out.extend(("rows", name, u, q, "", qt, mark) for _, u, q, qt in cur["rows"])
+
+    for words in lines:
+        line = " ".join(t.text for t in words)
+        low = line.lower()
+        in_mark = (lambda t: mcol[0] <= (t.x0 + t.x1) / 2 < mcol[1]) if mcol else (lambda t: False)
+        mark = clean_mark([t.text for t in words if in_mark(t)])
+        words = [t for t in words if not in_mark(t)]
+        pos = has_pos([t.text for t in words])
+        if "наименован" in low or sum(w in low for w in HEADER_WORDS) >= 2 or is_column_numbers(line):
+            emit()
+            cur = None
+            continue  # шапка таблицы
+        if is_stamp(line):
+            break  # основная надпись (штамп): таблица закончилась
+        words = [t for t in words if right is None or (t.x0 + t.x1) / 2 < right]  # масса, примечание — не имя
+        rows = parse_line(words)
+        in_name = [t.text for t in words if ncol is None or ncol[0] <= (t.x0 + t.x1) / 2 < ncol[1]]
+        txt = clean_name(in_name) if ncol else rows[0][0] if rows else clean_name(in_name)
+        num = next((t.text for t in words if re.fullmatch(r"\d+(?:[.,]\d+)*\.?", t.text)), "") if pos else ""
+        if num and not txt.startswith(num):
+            txt = f"{num} {txt}"  # номер позиции из графы «Поз.» левее наименования
+        if txt and is_caps_header(txt):
+            emit()
+            cur = None  # заголовок раздела не входит в наименование позиции
+            continue
+        if not (rows or txt or mark):
+            continue
+        if cur is None or starts_item(txt, pos) or (rows and cur["rows"]):
+            emit()
+            cur = {"texts": [txt], "marks": [mark], "rows": rows}
+        else:
+            cur["texts"].append(txt)
+            cur["marks"].append(mark)
+            cur["rows"] = cur["rows"] or rows
+    emit()
     return out
 
 
@@ -494,15 +555,23 @@ def known_share(name):
 
 
 def classify(text):
-    low = text.lower()
+    """Тип листа: по шапке таблицы, иначе по наименованию документа в основной надписи (ГОСТ 21.101)."""
+    low = text.lower().replace("ё", "е")
     if has_header(low[:300], "наименование работ"):
         return "vor"
     if any(has_header(low[:600], k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
         return "so"
+    lines = low.splitlines()
+    first = next((k for k, line in enumerate(lines) if is_stamp(line)), len(lines))
+    stamp = "\n".join(lines[first:])  # основная надпись: от первой строки штампа (шифр, «Изм. Кол. Лист»)
+    if has_header(stamp, "ведомость объемов работ"):  # перечень документов на «Общих данных» — выше штампа
+        return "vor"
+    if has_header(stamp, "спецификация оборудования"):
+        return "so"
     return None
 
 
-def extract(lines, kind, i, right=None, mcol=None):
+def extract(lines, kind, i, right=None, mcol=None, ncol=None):
     res = {"materials": [], "works": [], "needed": []}
     if kind == "vor":
         for k, name, u, q, _, qt, _ in parse_page(lines, right):
@@ -510,7 +579,7 @@ def extract(lines, kind, i, right=None, mcol=None):
                 {"section": "", "num": "", "name": name, "unit": u, "qty": q, "page": i,
                  "conf": qt.conf, "x": (qt.x0 + qt.x1) / 2})
     elif kind == "so":
-        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol):
+        for k, name, u, q, before, qt, mark in parse_page(lines, right, mcol, items=True, ncol=ncol):
             m = re.match(r"^(\d+[.,]?\d*)\s+(.*)$", name)
             if m:
                 pos, nm = m.group(1), m.group(2)
@@ -698,9 +767,11 @@ def main(pdf_path, out_path):
         qcol = header_column(fixed, edges, QTY_HEAD)
         mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
         ncol = header_column(fixed, edges, NAME_HEAD)
+        if ncol and qcol and ncol[0] >= qcol[0]:
+            ncol = None  # наименование левее количества: слово шапки найдено неточно
         if mcol and ncol and mcol[0] <= ncol[0]:
             mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
-        per_engine = [table_rows(t, kind, i, edges, qcol, mcol) for t in fixed]
+        per_engine = [table_rows(t, kind, i, edges, qcol, mcol, ncol if kind == "so" else None) for t in fixed]
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
