@@ -542,21 +542,28 @@ def align(groups, rows, e, min_sim=0.95):
 
 
 ENGINES = ("tesseract_fast", "tesseract_best", "ppocr_v5")
+# Независимые голоса: обе модели Tesseract читают одно очищенное изображение родственной сетью
+# и ошибаются одинаково, поэтому их согласие — один голос, а не два
+FAMILY = (0, 0, 1)
+COUNTABLE = {"шт", "компл", "пара", "упак", "рулон", "участок", "стр.дл"}  # счётные единицы: количество целое
 
 
 def vote(lists, need=2, solo_known=0.75):
     """Строки нескольких моделей → итог.
 
     Группа — строки разных моделей на одном месте страницы (выравнивание по порядку).
-    Количество, которое подтвердили need моделей, принимается. Если модели разошлись
-    и большинства нет, берётся количество той модели, которая в нём относительно
-    увереннее: шкалы уверенности у моделей разные, поэтому сравнивается ранг слова
-    среди количеств той же модели на странице. Строка одной модели принимается,
-    если её наименование почти целиком из словаря.
+    Количество, которое подтвердили need моделей, принимается, если ему не противоречит
+    независимая модель (другое семейство, FAMILY). Если модели разошлись и большинства
+    нет или семейства спорят, сначала отбрасываются невозможные чтения (дробное
+    количество при счётной единице), при тех же цифрах берётся меньшее (потерянная
+    запятая), иначе — количество модели, которая в нём относительно увереннее: шкалы
+    уверенности у моделей разные, поэтому сравнивается ранг слова среди количеств той
+    же модели на странице. Строка одной модели принимается, если её наименование почти
+    целиком из словаря.
 
     У каждой строки итога — источник: models (какие модели прочли это количество) и
-    decision («большинство», «запятая», «уверенность», «одна модель»). Строки без
-    большинства — кандидаты для запасного пути (LLM), их доля — мера доли LLM.
+    decision («большинство», «запятая», «уверенность», «спор», «одна модель»). Строки
+    не большинством — кандидаты для запасного пути (LLM), их доля — мера доли LLM.
     """
     groups = []
     for e, rows in enumerate(lists):
@@ -581,7 +588,18 @@ def vote(lists, need=2, solo_known=0.75):
         src = lambda q: [ENGINES[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)]
         marks = [r["mark"] for r in rows if r.get("mark")]
         mark = {"mark": max(marks, key=lambda m: sum(fuzz.ratio(m, o) for o in marks))} if marks else {}
-        if len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
+        fams = lambda q: {FAMILY[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)}
+        disputed = len(agree) >= need and len(fams(qty)) == 1 and any(fams(q) - fams(qty) for q in by_qty)
+        if disputed:  # согласны модели одного семейства, независимая модель читает другое
+            unit = pick_unit([r["unit"] for r in rows], agree[0]["name"])
+            cand = [q for q in by_qty if unit not in COUNTABLE or q == int(q)] or list(by_qty)
+            if len({digits(q) for q in cand}) == 1:
+                q = min(cand)  # потерянная запятая
+            else:
+                q = max(cand, key=lambda c: max(rank(e, r) for e, r in g.items() if round(r["qty"], 6) == c))
+            best = pick(by_qty[q])
+            out.append(dict(best, unit=unit, qty=best["qty"], models=src(q), decision="спор", **mark))
+        elif len(agree) >= need or (len(rows) >= need and len({digits(q) for q in by_qty}) == 1):
             best, q = pick(agree), agree[0]["qty"]
             out.append(dict(best, unit=pick_unit([r["unit"] for r in rows], best["name"]), qty=q, models=src(q),
                             decision="большинство" if len(src(q)) >= need else "запятая", **mark))
