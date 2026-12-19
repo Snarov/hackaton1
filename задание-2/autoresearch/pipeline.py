@@ -37,7 +37,7 @@ def unit_of(tok):
     if "/" in raw.strip("/"):
         parts = [unit_of(x) for x in raw.split("/") if x]
         return "/".join(parts) if all(parts) else None
-    if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw"):
+    if raw in ("wm", "win", "wn", "um", "iw", "wт", "wim", "чт", "uw", "wr"):
         return "шт"
     if raw in ("№", "n°"):
         return "м?"  # Tesseract читает «м²» и «м³» одинаково, как «№»: решает вид работы
