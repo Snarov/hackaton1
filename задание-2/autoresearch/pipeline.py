@@ -149,6 +149,7 @@ def column_edges(img):
 QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
 MARK_HEAD = re.compile(r"^(?:тип|марк)")  # «Тип, марка, обозначение документа» (СО по ГОСТ 21.110)
 NAME_HEAD = re.compile(r"^наимен")  # «Наименование и техническая характеристика»
+UNIT_HEAD = re.compile(r"^ед(?:[.,]|$|ин)")  # «Ед. изм.», «Единица измерения»
 
 
 def header_column(engine_lines, edges, head):
@@ -214,9 +215,11 @@ def merge_cells(lines, bands, ucol, qcol):
         q = [t for li, k, t in toks if inq(t)]
         u = [t for li, k, t in toks if not inq(t)]
         parts = [t.text.translate(LAT2CYR).rstrip("-") for t in u]  # латинские двойники кириллицы — ошибка OCR
-        if len(u) > 1 and all(re.fullmatch(r"[а-яёА-ЯЁ]+", p) for p in parts) and not any(map(unit_of, parts)):
-            # слово единицы перенесено внутри узкой графы («анте» / «нна»): части — не единицы
-            u = [u[0]._replace(text="".join(parts).lower(), x1=max(t.x1 for t in u))]
+        word = "".join(parts).lower()
+        if (len(u) > 1 and all(re.fullmatch(r"[а-яёА-ЯЁ]+", p) for p in parts) and not any(map(unit_of, parts))
+                and (known(word) or unit_of(word))):
+            # слово единицы перенесено внутри узкой графы («анте» / «нна»): части — не единицы, целое — слово
+            u = [u[0]._replace(text=word, x1=max(t.x1 for t in u))]
         if not q or len(u) > 1 or len({li for li, _, _ in toks}) == 1:
             continue  # всё уже в одной строке текста или ячейка неоднозначна
         if len(q) == 2 and wrapped(q[0], q[1], qcol):
@@ -245,14 +248,20 @@ def wrapped(a, b, col):
     return (col[1] - col[0]) - (a.x1 - a.x0) < char * (len(tb) + 3)
 
 
-def natural_unit(t, ucol):
+def natural_units(line, ucol):
     """Слово русского языка в графе «Ед. изм.» — единица, даже если его нет в словаре единиц:
-    натуральные единицы ГЭСН и ведомостей («антенна», «прибор», «место»)."""
-    w = t.text.strip(NOISE).lower()
-    if (ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1] and re.fullmatch(r"[а-яё]{4,}", w) and not unit_of(w)
-            and known(w)):
-        return t._replace(nat=True)
-    return t
+    натуральные единицы ГЭСН и ведомостей («антенна», «прибор», «место»). Не в составной
+    единице: если в той же графе строки есть число или единица («100 м трубопровода»),
+    слово — часть составной единицы, а не единица."""
+    cell = [k for k, t in enumerate(line) if ucol[0] <= (t.x0 + t.x1) / 2 < ucol[1]]
+    if any(to_num(line[k].text) is not None or unit_of(line[k].text) for k in cell):
+        return line
+    out = list(line)
+    for k in cell:
+        w = line[k].text.strip(NOISE).translate(LAT2CYR).lower()  # латинские двойники — ошибка OCR
+        if re.fullmatch(r"[а-яё]{4,}", w) and known(w):
+            out[k] = line[k]._replace(text=w, nat=True)
+    return out
 
 
 def page_tables(img, fixed, kind, i):
@@ -270,8 +279,8 @@ def page_tables(img, fixed, kind, i):
         bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
-        if ucol:
-            fixed = [[[natural_unit(t, ucol) for t in line] for line in f] for f in fixed]
+        if ucol and header_column(fixed, edges, UNIT_HEAD) == ucol:  # графа единиц подтверждена шапкой
+            fixed = [[natural_units(line, ucol) for line in f] for f in fixed]
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
         per = [band_names(res, f, bands, ncol) for res, f in zip(per, fixed)]
