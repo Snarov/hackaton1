@@ -269,12 +269,28 @@ def natural_units(lines, ucol, bands):
     return out
 
 
-def page_tables(img, fixed, kind, i):
-    """Строки таблиц листа по моделям: графы по сетке и шапке, ячейки единицы и количества."""
+def same_form(edges, form):
+    """Лист продолжает таблицу прежнего листа: тот же бланк — то же число граф и те же их ширины
+    (сдвиг скана ширин не меняет). Допуск — десятая доля ширины графы: толщина линии и перекос."""
+    w = [b - a for a, b in zip(edges, edges[1:])]
+    return bool(form) and len(w) == len(form) >= 3 and all(abs(x - y) <= 0.1 * y for x, y in zip(w, form))
+
+
+def page_tables(img, fixed, kind, i, carry=None):
+    """Строки таблиц листа по моделям: графы по сетке и шапке, ячейки единицы и количества.
+
+    carry — бланк прежнего листа таблицы (ширины граф и номера граф «Кол-во», «Марка»,
+    «Наименование»): на листе-продолжении шапка не повторяется, графы берутся с прежнего
+    листа, если бланк тот же. Возвращает строки по моделям и бланк этого листа.
+    """
     edges = column_edges(img)
-    qcol = header_column(fixed, edges, QTY_HEAD)
-    mcol = header_column(fixed, edges, MARK_HEAD) if kind == "so" else None
-    ncol = header_column(fixed, edges, NAME_HEAD)
+    cols = [header_column(fixed, edges, QTY_HEAD), header_column(fixed, edges, MARK_HEAD) if kind == "so" else None,
+            header_column(fixed, edges, NAME_HEAD)]
+    if not cols[0] and carry and same_form(edges, carry["widths"]):
+        cols = [(edges[j], edges[j + 1]) if j is not None else None for j in carry["cols"]]
+    qcol, mcol, ncol = cols
+    form = {"widths": [b - a for a, b in zip(edges, edges[1:])],
+            "cols": [edges.index(c[0]) if c and c[0] in edges else None for c in cols]}
     if ncol and qcol and ncol[0] >= qcol[0]:
         ncol = None  # наименование левее количества: слово шапки найдено неточно
     if mcol and ncol and mcol[0] <= ncol[0]:
@@ -289,7 +305,7 @@ def page_tables(img, fixed, kind, i):
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
         per = [band_names(res, f, bands, ncol) for res, f in zip(per, fixed)]
-    return per
+    return per, (form if qcol else None)
 
 
 def band_names(res, lines, bands, ncol):
@@ -911,6 +927,7 @@ def digits(q):
 def main(pdf_path, out_path):
     doc = pymupdf.open(pdf_path)
     result = {"materials": [], "works": [], "needed": []}
+    form = None  # бланк последнего листа таблицы — для листов-продолжений без шапки
     for i, page in enumerate(doc, start=1):
         img = orient(render(page))
         # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
@@ -926,11 +943,15 @@ def main(pdf_path, out_path):
             turns = [t for t in turns if t[2] and t[1].vertical < 0.5]
             if turns:
                 img, t_pp, kind = min(turns, key=lambda t: t[1].vertical)
+        if kind is None and form and same_form(column_edges(img), form["widths"]):
+            kind = form["kind"]  # лист-продолжение: шапки и наименования документа нет, бланк тот же
         if kind is None:
             continue
         clean = remove_lines(img)
         texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
-        per_engine = page_tables(img, [fix_text(t) for t in texts], kind, i)
+        per_engine, page_form = page_tables(img, [fix_text(t) for t in texts], kind, i, form)
+        if page_form:
+            form = dict(page_form, kind=kind)
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
