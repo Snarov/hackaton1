@@ -173,17 +173,20 @@ def in_column(res, col):
     return {cat: [r for r in rows if col[0] <= r["x"] < col[1]] for cat, rows in res.items()}
 
 
-def table_rows(lines, kind, i, edges, qcol, mcol=None, ncol=None):
-    """Строки таблицы одной модели: количество — только из графы «Кол-во».
+def table_rows(engine_lines, kind, i, edges, qcol, mcol=None, ncol=None):
+    """Строки таблицы по моделям: количество — только из графы «Кол-во».
 
     Числа правее графы по шапке — масса, примечание — не принимаются за количество.
-    Иначе графа — та, где количество у большинства строк. Графа по шапке принимается,
-    если даёт не меньше строк, чем графа большинства (защита от ошибочно найденной шапки).
+    Иначе графа — та, где количество у большинства строк. Графа по шапке — свойство листа,
+    а не модели: она принимается для всех моделей сразу, если по всем вместе даёт не меньше
+    строк, чем графа большинства (защита от ошибочно найденной шапки). Модель, которая
+    не прочла часть ячеек единиц, не уводит свои строки в соседнюю графу.
     """
-    major = in_qty_column(extract(lines, kind, i, mcol=mcol, ncol=ncol), edges)
+    count = lambda per: sum(len(rows) for res in per for rows in res.values())
+    major = [in_qty_column(extract(t, kind, i, mcol=mcol, ncol=ncol), edges) for t in engine_lines]
     if qcol:
-        res = in_column(extract(lines, kind, i, right=qcol[1], mcol=mcol, ncol=ncol), qcol)
-        if sum(map(len, res.values())) >= sum(map(len, major.values())):
+        res = [in_column(extract(t, kind, i, right=qcol[1], mcol=mcol, ncol=ncol), qcol) for t in engine_lines]
+        if count(res) >= count(major):
             return res
     return major
 
@@ -771,7 +774,7 @@ def main(pdf_path, out_path):
             ncol = None  # наименование левее количества: слово шапки найдено неточно
         if mcol and ncol and mcol[0] <= ncol[0]:
             mcol = None  # «Тип, марка» стоит правее «Наименования» (ГОСТ 21.110): слово шапки найдено неточно
-        per_engine = [table_rows(t, kind, i, edges, qcol, mcol, ncol if kind == "so" else None) for t in fixed]
+        per_engine = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
         for cat in result:
             result[cat] += vote([r[cat] for r in per_engine])
     rows = [r for cat in ("materials", "works") for r in result[cat]]
