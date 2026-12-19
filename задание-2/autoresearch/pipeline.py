@@ -628,7 +628,7 @@ def main(pdf_path, out_path):
         kind = classify(as_text(fix_text(t_fast)))
         if kind is None:
             continue
-        texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]
+        texts = [t_fast, ocr(clean, TESSDATA), ocr_pp(img)]  # порядок моделей — как в ENGINES
         edges = column_edges(img)
         fixed = [fix_text(t) for t in texts]
         qcol = header_column(fixed, edges, QTY_HEAD)
@@ -640,7 +640,8 @@ def main(pdf_path, out_path):
     decisions = {}
     for r in rows:
         decisions[r["decision"]] = decisions.get(r["decision"], 0) + 1
-    result["stats"] = {"rows": len(rows), "decisions": decisions,  # строки не большинством — кандидаты для LLM
+    # сводка по материалам и работам (не строкам таблиц): строки не большинством — кандидаты для LLM
+    result["stats"] = {"rows": len(rows), "decisions": decisions,
                        "no_majority_share": round(1 - decisions.get("большинство", 0) / len(rows), 4) if rows else 0.0}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
