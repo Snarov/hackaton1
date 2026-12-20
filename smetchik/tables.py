@@ -33,7 +33,10 @@ MIN_COMPONENT_PX = 6  # пятна меньше этого удаляем
 HEADER_FUZZ = 80
 SPLIT_LINE_RATIO = 1.6  # полоса выше стольких типовых строк — это несколько слипшихся строк
 SUP_EXTENT = 0.28  # верхний правый выступ (доля высоты строки), при котором есть верхний индекс
-SUP_MARKERS = "$pрPР"  # так распознаватель передаёт верхний индекс сразу после «м»
+SUP_MARKERS = "$pрPРвВзЗ"  # так распознаватель передаёт верхний индекс сразу после «м»
+SUP_CROP_WIDTHS = (0.4, 0.5, 0.65)  # ширина вырезки правого края, доли высоты строки
+SUP_SCALES = (2, 3, 4)
+SUP_EARLY_VOTES = 5  # столько голосов за одну цифру при ни одного за другую — решение принято
 
 NUMERIC_ROLES = {"qty"}
 SHORT_ROLES = {"qty", "unit", "num", "pos", "header"}  # графы, где один знак — нормальное значение
@@ -49,6 +52,7 @@ class Cell:
     source: str = ""  # rapid | tesseract
     sup: str = ""  # верхний индекс в единице измерения: "2" | "3" | ""
     indent: float = 0.0  # отступ первой строки текста от левой границы ячейки, доля ширины
+    struck: list[str] = field(default_factory=list)  # зачёркнутые строки (в text не входят)
 
 
 @dataclass
@@ -249,8 +253,8 @@ def superscript(clean: np.ndarray, ink: np.ndarray, band: tuple[int, int, int, i
     """Верхний индекс ² или ³ после последнего знака строки (м², м³).
 
     Наличие — по геометрии: чернила в верхней части строки уходят правее, чем в нижней;
-    либо распознаватель поставил на его место характерный знак. Цифру читаем по правому краю
-    строки отдельно: «2» распознаётся уверенно, всё прочее на этом месте — «3».
+    либо распознаватель поставил на его место характерный знак. Цифру определяет голосование
+    по вырезкам правого края (superscript_digit).
     """
     # индекс бывает только у отдельной «м» (м², м³, шт./м²), не у «км.тр» или «шт.»
     last = re.split(r"[/\\]", text)[-1]
@@ -262,23 +266,89 @@ def superscript(clean: np.ndarray, ink: np.ndarray, band: tuple[int, int, int, i
     if digits:
         return {"²": "2", "³": "3"}.get(digits[-1], digits[-1])
     y0, y1, x0, x1 = band
-    h = y1 - y0 + 1
-    b = ink[y0:y1 + 1]
-    top = np.flatnonzero(b[: int(0.4 * h)].any(axis=0))
-    bot = np.flatnonzero(b[int(0.6 * h):].any(axis=0))
+    b = ink[y0:y1 + 1] > 0
+    # высоту меряем по «телу» строки: хвосты, пятна и соседние строки не должны её раздувать
+    by0, by1 = text_body(b)
+    h = by1 - by0 + 1
+    top = np.flatnonzero(b[by0:by0 + int(0.4 * h)].any(axis=0))
+    bot = np.flatnonzero(b[by0 + int(0.6 * h):by1 + 1].any(axis=0))
     extent = (top[-1] - bot[-1]) / h if len(top) and len(bot) else 0.0
     marker = bool(re.search(rf"[мmMМ][{SUP_MARKERS}]", text))
     if extent < SUP_EXTENT and not marker:
         return ""
+    # сверху — весь прогон (там сам индекс), снизу — тело строки (без хвостов)
+    return superscript_digit(clean, (y0, y0 + by1, x0, x1))
+
+
+def superscript_digit(clean: np.ndarray, band: tuple[int, int, int, int]) -> str:
+    """Голосование по нескольким вырезкам правого края строки в разных масштабах.
+
+    «2» распознаётся как «2»; «3» — как «3», «з» или «в». Если голосов нет ни за одну цифру,
+    возвращается «?»: индекс есть, но какой — не прочитано (в ответ такая строка не пойдёт).
+    """
+    y0, y1, x0, x1 = band
+    h = y1 - y0 + 1
     H, W = clean.shape
-    crop = clean[max(y0 - 3, 0):min(y1 + 4, H), max(x1 - int(0.5 * h), 0):min(x1 + 4, W)]
-    crop = cv2.resize(crop, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    crop = cv2.copyMakeBorder(crop, 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
-    right, _ = recognize(crop)
-    return "2" if "2" in right else "3"
+    votes = {"2": 0, "3": 0}
+    for width in SUP_CROP_WIDTHS:
+        for scale in SUP_SCALES:
+            for upper in (False, True):
+                bottom = y0 + int(0.6 * h) if upper else y1 + 4
+                crop = clean[max(y0 - 3, 0):min(bottom, H), max(x1 - int(width * h), 0):min(x1 + 4, W)]
+                if crop.size == 0:
+                    continue
+                crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                crop = cv2.copyMakeBorder(crop, 15, 15, 15, 15, cv2.BORDER_CONSTANT, value=255)
+                right, _ = recognize(crop)
+                if "2" in right:
+                    votes["2"] += 1
+                elif any(ch in right for ch in "3зЗвВ"):
+                    votes["3"] += 1
+                # явный перевес — дальше не читаем
+                if max(votes.values()) >= SUP_EARLY_VOTES and min(votes.values()) == 0:
+                    return max(votes, key=votes.get)
+    if votes["2"] == votes["3"]:
+        return "?"
+    return "2" if votes["2"] > votes["3"] else "3"
 
 
-def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: float = 0.0) -> Cell:
+STRIKE_ROLES = {"qty"}  # где ищем зачёркнутые значения
+STRIKE_MIN_WIDTH = 0.7  # штрих поперёк строки — не короче доли ширины текста
+STRIKE_MIN_HEIGHTS = 2.0  # ... и не короче стольких высот строки (минус и тире короче)
+
+
+def text_body(b: np.ndarray) -> tuple[int, int]:
+    """«Тело» строки без хвостов запятых и индексов: ряды между 5% и 95% накопленных чернил.
+    (Порог от максимума проекции не годится: у «4» или «7» один ряд — перекладина — забирает почти всё.)"""
+    proj = b.sum(axis=1).astype(np.float64)
+    if proj.sum() == 0:
+        return 0, len(proj) - 1
+    cum = np.cumsum(proj) / proj.sum()
+    return int(np.searchsorted(cum, 0.05)), int(np.searchsorted(cum, 0.95))
+
+
+def is_struck(bw: np.ndarray, band: tuple[int, int, int, int]) -> bool:
+    """Строка зачёркнута: в средней части её высоты есть длинный горизонтальный штрих."""
+    y0, y1, x0, x1 = band
+    b = bw[y0:y1 + 1, x0:x1 + 1] > 0
+    if b.size == 0:
+        return False
+    by0, by1 = text_body(b)
+    h, w = by1 - by0 + 1, x1 - x0 + 1
+    mid = b[by0 + int(0.3 * h): by0 + int(0.7 * h) + 1].astype(np.uint8)
+    if mid.size == 0:
+        return False
+    mid = cv2.morphologyEx(mid, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1)))
+    need = max(STRIKE_MIN_WIDTH * w, STRIKE_MIN_HEIGHTS * h)
+    for row in mid > 0:
+        runs = np.diff(np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0])))))[::2]
+        if len(runs) and runs.max() >= need:
+            return True
+    return False
+
+
+def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: float = 0.0,
+              bw: np.ndarray | None = None) -> Cell:
     cell = Cell(ink=int((ink > 0).sum()))
     if cell.ink < MIN_INK_PX:
         return cell
@@ -311,6 +381,9 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
         for b, text, score, source in reads:
             if not text or is_noise(text, score, role):
                 continue
+            if role in STRIKE_ROLES and bw is not None and is_struck(bw, b):
+                cell.struck.append(text)  # зачёркнутое значение не используем
+                continue
             cell.lines.append((text, score))
             cell.source = cell.source or source
             if role == "unit" and not cell.sup:
@@ -331,7 +404,8 @@ DIGIT_LOOKALIKES = str.maketrans({"O": "0", "o": "0", "О": "0", "о": "0", "l":
 
 
 def clean_numeric(text: str) -> str:
-    return text.strip().translate(DIGIT_LOOKALIKES)
+    # точка или запятая по краям («4.», «,5») — следы пятен, а не часть числа
+    return text.strip().translate(DIGIT_LOOKALIKES).strip(".,")
 
 
 # ---------- сборка таблицы ----------
@@ -373,6 +447,13 @@ def find_table(page: Page) -> Table | None:
     table = Table(page=page.number, kind=page.kind, xs=xs, ys=ys, roles={}, header_rows=header_rows)
 
     ink = ink_mask(bw, hmask, vmask)
+    # для поиска зачёркиваний убираем только линии самой сетки: штрих поперёк числа должен остаться
+    grid = np.zeros_like(bw)
+    for y in ys:
+        cv2.line(grid, (xs[0], y), (xs[-1], y), 255, 11)
+    for x in xs:
+        cv2.line(grid, (x, ys[0]), (x, ys[-1]), 255, 11)
+    strike_bw = cv2.bitwise_and(bw, cv2.bitwise_not(grid))
     clean = gray.copy()
     clean[cv2.dilate(cv2.bitwise_or(hmask, vmask), np.ones((5, 5), np.uint8)) > 0] = 255
 
@@ -392,7 +473,7 @@ def find_table(page: Page) -> Table | None:
         y0, y1, x0, x1 = box(r, c)
         if y1 <= y0 or x1 <= x0:
             return Cell()
-        return read_cell(clean[y0:y1, x0:x1], ink[y0:y1, x0:x1], role, line_h)
+        return read_cell(clean[y0:y1, x0:x1], ink[y0:y1, x0:x1], role, line_h, strike_bw[y0:y1, x0:x1])
 
     # шапку читаем первой: по ней назначаются роли граф
     header_cells = [[cell_at(r, c, "header") for c in range(len(xs) - 1)] for r in range(header_rows)]

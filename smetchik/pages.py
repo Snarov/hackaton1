@@ -10,7 +10,7 @@ import pypdfium2 as pdfium
 from .ocr import rapid
 
 DPI = 300
-ORIENT_SAMPLES = 30  # сколько самых крупных строк текста проверяем при выборе поворота
+ORIENT_SAMPLES = 12  # сколько самых крупных строк текста проверяем при выборе поворота
 MAX_SKEW_DEG = 5.0
 SKEW_SCALE = 0.4  # наклон меряем на уменьшенном листе: точности хватает, а Хаф в разы быстрее
 
@@ -106,26 +106,38 @@ def orientation(img: np.ndarray) -> int:
     return best
 
 
-def skew_from_rules(img: np.ndarray) -> float | None:
-    """Наклон по длинным линиям (графы таблиц, рамка листа): взвешенная медиана углов отрезков."""
+def line_mask(img: np.ndarray) -> np.ndarray:
+    """Длинные горизонтали (графы, рамка) на уменьшенном листе; текст отсекается.
+    Вертикальное расширение перед «открытием» — чтобы наклонённая линия не рвалась на ступеньки."""
     small = cv2.resize(img, None, fx=SKEW_SCALE, fy=SKEW_SCALE, interpolation=cv2.INTER_AREA)
     bw = cv2.adaptiveThreshold(small, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 15, 10)
     W = small.shape[1]
-    segs = cv2.HoughLinesP(bw, 1, np.pi / 3600, threshold=100, minLineLength=W // 4, maxLineGap=5)
-    if segs is None:
+    dil = cv2.dilate(bw, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 5)))
+    lines = cv2.morphologyEx(dil, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (W // 30, 1)))
+    return cv2.bitwise_and(lines, bw)
+
+
+def projection_sharpness(mask: np.ndarray, deg: float) -> float:
+    """Насколько резко линии ложатся в ряды при повороте на deg: сумма квадратов проекции."""
+    h, w = mask.shape
+    m = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    rot = cv2.warpAffine(mask, m, (w, h), flags=cv2.INTER_NEAREST, borderValue=0)
+    proj = rot.sum(axis=1, dtype=np.float64)
+    return float((proj * proj).sum())
+
+
+def skew_from_rules(img: np.ndarray) -> float | None:
+    """Наклон по длинным линиям: угол, при котором проекция маски линий самая резкая.
+    Сначала грубый перебор (шаг 0,25°), затем точный (шаг 0,02°) вокруг лучшего."""
+    mask = line_mask(img)
+    if cv2.countNonZero(mask) < mask.shape[1]:  # линий почти нет
         return None
-    s = segs.reshape(-1, 4).astype(np.float64)
-    dx, dy = s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]
-    ang = np.degrees(np.arctan2(dy, dx))
-    ang = (ang + 90) % 180 - 90  # к диапазону [-90, 90)
-    length = np.hypot(dx, dy)
-    ok = np.abs(ang) < MAX_SKEW_DEG
-    if ok.sum() < 3:
-        return None
-    a, w = ang[ok], length[ok]
-    idx = np.argsort(a)
-    cum = np.cumsum(w[idx])
-    return float(a[idx][np.searchsorted(cum, cum[-1] / 2)])
+    coarse = np.arange(-MAX_SKEW_DEG, MAX_SKEW_DEG + 1e-9, 0.25)
+    best = max(coarse, key=lambda d: projection_sharpness(mask, d))
+    fine = np.arange(best - 0.25, best + 0.25 + 1e-9, 0.02)
+    best = max(fine, key=lambda d: projection_sharpness(mask, d))
+    # поворот на best выпрямляет лист; наклон — с обратным знаком (как у rotate)
+    return float(round(best, 3))
 
 
 def skew_angle(img: np.ndarray, boxes: np.ndarray | None = None) -> float:
@@ -163,7 +175,17 @@ def ocr_lines(img: np.ndarray) -> list[Line]:
     return [Line(np.asarray(b, dtype=np.float32), t, float(s)) for b, t, s in zip(r.boxes, r.txts, r.scores)]
 
 
+def normalize_contrast(img: np.ndarray) -> np.ndarray:
+    """Растягиваем яркость: самое тёмное → чёрный, бумага → белый (бледные и серые сканы)."""
+    lo, hi = np.percentile(img, (0.5, 60))  # бумага занимает большую часть листа
+    if hi - lo < 1:
+        return img
+    x = (img.astype(np.float32) - lo) * (255.0 / (hi - lo))
+    return np.clip(x, 0, 255).astype(np.uint8)
+
+
 def prepare(number: int, raw: np.ndarray) -> Page:
+    raw = normalize_contrast(raw)
     k = orientation(raw)
     img = np.ascontiguousarray(np.rot90(raw, k))
     angle = skew_angle(img)

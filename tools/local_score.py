@@ -24,10 +24,11 @@ def norm_unit(u: str) -> str:
     return re.sub(r"[\s.]+", "", str(u).lower().translate(UNIT_FORMS)).replace("ё", "е")
 
 
-def norm_name(s: str) -> str:
+def norm_name(s: str, sort: bool = True) -> str:
     t = str(s).lower().replace("ё", "е")
     t = re.sub(r"[^\w]+", " ", t)
-    return " ".join(sorted(t.split()))  # порядок слов не важен
+    words = t.split()
+    return " ".join(sorted(words) if sort else words)  # порядок слов не важен
 
 
 def qty(v) -> float | None:
@@ -38,7 +39,10 @@ def qty(v) -> float | None:
 
 
 def similar(a: str, b: str) -> float:
-    return fuzz.ratio(norm_name(a), norm_name(b))
+    # сортировка слов снимает порядок, но одна опечатка в начале слова переставляет его;
+    # поэтому берём лучшее из сравнения с сортировкой и без
+    return max(fuzz.ratio(norm_name(a), norm_name(b)),
+               fuzz.ratio(norm_name(a, sort=False), norm_name(b, sort=False)))
 
 
 def match(rows: list[dict], gold: list[dict], threshold: float) -> list[tuple[int, int]]:

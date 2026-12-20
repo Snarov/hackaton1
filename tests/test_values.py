@@ -17,6 +17,7 @@ from tests.helpers import c
     ("M2$", "2", ["м2"]),
     ("M3$", "", ["м3"]),
     ("$M²$", "", ["м2"]),
+    ("м^2", "2", ["м2"]),
     ("шm./M²", "2", ["шт", "м2"]),       # двойная единица
     ("участок", "", ["участок"]),
     ("кг", "", ["кг"]),
@@ -50,9 +51,9 @@ def test_qty_keeps_document_scale():
 
 
 @pytest.mark.parametrize("text,want", [
-    ("OKKTM-10-01-0,22-8(2,7)", "ОККТМ-10-01-0,22-8(2,7)"),
-    ("TY BY 811000331.001-2005", "ТУ BY 811000331.001-2005"),
-    ("KPH-4 LC/UPC", "КРН-4 LC/UPC"),
+    ("OKT-16-0,22(3,0)", "ОКТ-16-0,22(3,0)"),
+    ("TY BY 100000000.001-2020", "ТУ BY 100000000.001-2020"),
+    ("KPC-2 LC/UPC", "КРС-2 LC/UPC"),
     ("SDR 17", "SDR 17"),
     ("3апас кабеля", "Запас кабеля"),
 ])
@@ -72,3 +73,24 @@ def test_needed_qty():
     assert is_needed_qty("Потребное кол-во")
     assert is_needed_qty("Потребное количество")
     assert not is_needed_qty("Прокладка кабеля")
+
+
+def test_qty_stray_dot():
+    assert parse_qty(c("4.")) == [4.0]
+
+
+def test_column_numbers_row_with_misread_cell():
+    from smetchik.assemble import is_column_numbers
+    assert is_column_numbers([c("1"), c("2"), c("3"), c("Ч"), c("5"), c("6"), c("7")])
+    assert not is_column_numbers([c("1.1"), c("Кабель"), c("км"), c("2")])
+
+
+@pytest.mark.parametrize("text,want", [("к2", ["кг"]), ("км.каδ", ["км.каб"]), ("м2", ["м2"]), ("км.лeнты", ["км.ленты"])])
+def test_unit_ocr_confusions(text, want):
+    assert split_units(c(text)) == want
+
+
+def test_superscript_letter_twins():
+    assert split_units(c("Mв", sup="3")) == ["м3"]
+    assert split_units(c("Мр", sup="")) == ["м?"]  # индекс есть, цифра не прочитана — не угадываем
+    assert parse_qty(type(c())(text="2\n2", lines=[("2", 0.9), ("2", 0.8)])) == [2.0]

@@ -87,3 +87,45 @@ def test_materials():
         ("4.2", "Муфта оптическая", "", "шт", 1),
     ]
     assert all(x["page"] == 8 for x in m)
+
+
+def test_struck_value_without_replacement_is_reported():
+    from smetchik.tables import Cell
+    q = Cell(text="", struck=["29"])
+    rep = Report()
+    w = assemble_works([table("vor", [["1", "Прокладка трубы", "м", q]])], rep)
+    assert w == [] and "зачёркнуто" in rep.items[0]["text"]
+
+
+def test_struck_value_with_replacement_uses_replacement():
+    from smetchik.tables import Cell
+    q = Cell(text="31", lines=[("31", 0.9)], struck=["29"])
+    w = assemble_works([table("vor", [["1", "Прокладка трубы", "м", q]])], Report())
+    assert w[0]["qty"] == 31
+
+
+def test_two_competing_values_are_not_guessed():
+    from smetchik.tables import Cell
+    q = Cell(text="29\n31", lines=[("29", 0.9), ("31", 0.8)])
+    rep = Report()
+    w = assemble_works([table("vor", [["1", "Прокладка трубы", "м", q]])], rep)
+    assert w == [] and "несколько значений" in rep.items[0]["text"]
+
+
+def test_needed_qty_without_number_and_page_start_title():
+    rows5 = [["1", "Сварка", "шт", "4"],
+             ["", "Потребное кол-во", "", ""],          # номер не прочитан
+             ["", c("- муфта", 0.5), "шт", "1"]]
+    rows6 = [["", "Котлованы:", "", ""],                 # номер не прочитан, первая строка листа
+             ["", c("- рытье", 0.5), "м3", "2,4"]]
+    w = assemble_works([table("vor", rows5, 5), table("vor", rows6, 6)], Report())
+    assert [x["name"] for x in w] == ["Сварка", "Котлованы рытье"]
+
+
+def test_numbered_row_without_name_ends_previous_work():
+    rows6 = [["5", "Планировка площадей", "м2", "28"]]
+    rows7 = [["6", "", "", ""],                          # «Котлованы:» не прочитано
+             ["", c("- рытье", 0.5), "м3", "2,4"]]
+    rep = Report()
+    w = assemble_works([table("vor", rows6, 6), table("vor", rows7, 7)], rep)
+    assert w[1]["name"] == "рытье" and any("не прочитано" in i["problem"] for i in rep.items)

@@ -23,13 +23,17 @@ UNITS = {
 }
 # латинские двойники в единицах; у m/M два прочтения: «м» и курсивная «т»
 UNIT_LATIN = {"a": "а", "b": "в", "c": "с", "e": "е", "k": "к", "o": "о", "p": "р", "x": "х", "y": "у",
-              "h": "н", "t": "т", "u": "и", "n": "п", "r": "г", "w": "ш", "d": "д", "l": "л", "ё": "е"}
+              "h": "н", "t": "т", "u": "и", "n": "п", "r": "г", "w": "ш", "d": "д", "l": "л", "ё": "е",
+              "α": "а", "δ": "б", "κ": "к", "ο": "о", "ρ": "р", "τ": "т", "μ": "м", "ε": "е"}
+# подмены распознавателя внутри единиц; применяются, только если без них единицы нет в словаре
+UNIT_CONFUSIONS = {"2": "г", "6": "б", "0": "о", "3": "з", "п": "л", "и": "п"}
 SUP_MARKERS = "$"
+SUP_LETTERS = "рвз"  # так OCR передаёт верхний индекс после «м»: «Мр», «Mв», «Мз»
 
 
 def unit_candidates(token: str) -> list[str]:
     t = token.lower().strip().strip(".,;: ")
-    t = t.replace("²", "2").replace("³", "3").replace(" ", "")
+    t = t.replace("²", "2").replace("³", "3").replace(" ", "").replace("^", "")  # «м^2» — тот же индекс
     t = "".join(UNIT_LATIN.get(ch, ch) for ch in t if ch not in SUP_MARKERS)
     slots = [i for i, ch in enumerate(t) if ch == "m"]
     out = []
@@ -41,15 +45,34 @@ def unit_candidates(token: str) -> list[str]:
     return out or [t]
 
 
+def in_units(u: str) -> bool:
+    u = u.rstrip(".")
+    return u in UNITS or re.sub(r"[23р]$", "", u) in UNITS
+
+
+def confusion_variants(u: str) -> list[str]:
+    """Варианты с одной заменой типичной ошибки OCR («к2» → «кг», «км.каδ» → «км.каб»)."""
+    return [u[:i] + UNIT_CONFUSIONS[ch] + u[i + 1:] for i, ch in enumerate(u) if ch in UNIT_CONFUSIONS]
+
+
 def norm_unit_token(token: str, sup: str = "") -> str:
     """Одна единица: двойники → кириллица, словарь, верхний индекс для «м»."""
     cands = unit_candidates(token)
-    known = [c for c in cands if c.rstrip(".") in UNITS or re.sub(r"[23р]$", "", c) in UNITS]
+    known = [c for c in cands if in_units(c)]
+    if not known:
+        known = [v for c in cands for v in confusion_variants(c) if in_units(v)]
     u = (known or cands)[0].rstrip(".")
     # «мр», «м3$» и подобное: хвост после «м» — это верхний индекс, его цифру знаем отдельно
-    m = re.fullmatch(r"м[23р]?", u)
+    m = re.fullmatch(rf"м([23{SUP_LETTERS}])?", u)
     if m:
-        u = "м" + (sup or (u[1] if len(u) > 1 and u[1] in "23" else ""))
+        tail = m.group(1) or ""
+        if tail in ("2", "3"):
+            u = "м" + tail
+        elif tail:
+            # на месте индекса буква-двойник: индекс есть, цифра — из голосования, иначе не прочитано
+            u = "м" + (sup or "?")
+        else:
+            u = "м" + sup
     return u
 
 
@@ -70,7 +93,20 @@ DASHES = "-–—−"
 
 
 def parse_qty(cell: Cell) -> list[float | None]:
-    """Значения из ячейки количества; двойное «4/1» даёт два. Прочерк и ноль → None (не пишется)."""
+    """Значения из ячейки количества; двойное «4/1» даёт два. Прочерк и ноль → None (не пишется).
+
+    Несколько отдельных чисел в одной ячейке (напечатанное и вписанное рядом без зачёркивания)
+    и зачёркнутое значение без читаемой замены — ошибка: какое верное, не угадываем.
+    """
+    lines = [clean_numeric(t) for t, _ in cell.lines] if cell.lines else [clean_numeric(cell.text)]
+    numbers = [t for t in lines if NUMBER.match(t)]
+    if len(numbers) >= 2 and len(set(numbers)) == 1:
+        lines = numbers[:1]  # одно и то же значение, прочитанное дважды, — не спор
+        cell = Cell(text=lines[0], lines=[(lines[0], 1.0)])
+    elif len(numbers) >= 2:
+        raise ValueError("несколько значений: " + " | ".join(lines))
+    if cell.struck and not cell.text.strip():
+        raise ValueError("зачёркнуто без замены: " + " | ".join(cell.struck))
     text = clean_numeric(cell.text.replace("\n", ""))
     if not text:
         return []
@@ -110,7 +146,7 @@ LAT = re.compile(r"[a-zA-Z]")
 
 def fix_twins(text: str) -> str:
     """Слово, где латиница — только двойники кириллицы, а рядом есть кириллица или само оно
-    из двойников целиком (ОККТМ, ТУ, КРН), переводим в кириллицу. Настоящая латиница
+    из двойников целиком (ОКТ, ТУ, КРС), переводим в кириллицу. Настоящая латиница
     (SDR, LC/UPC, EMS) содержит буквы без двойников и остаётся."""
     out = []
     for tok in re.split(r"(\s+)", text):
@@ -133,6 +169,11 @@ def clean_name(text: str) -> str:
     t = LEAD_JUNK.sub("", t)
     t = TRAIL_JUNK.sub("", t)
     return re.sub(r"(\s*\.\s*){2,}$", "", t).strip()
+
+
+def has_value(c: Cell) -> bool:
+    """В ячейке есть значение — пусть и зачёркнутое (тогда о нём нужно сообщить, а не молчать)."""
+    return bool(c.text.strip() or c.struck)
 
 
 def cell_text(cell: Cell) -> str:
@@ -180,8 +221,11 @@ def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: 
     for u, q in pairs:
         if q is None:
             continue
-        if not u:
-            report.add(page, r, "нет единицы", base.get("name", ""))
+        if u.endswith("?"):
+            report.add(page, r, "индекс единицы (² или ³) не прочитан", f"{base.get('name', '')} [{u}]")
+            continue
+        if not u or not re.search(r"[а-яёa-z]", u):
+            report.add(page, r, "нет единицы", f"{base.get('name', '')} [{u}]")
             continue
         out.append({"page": page, **base, "unit": u, "qty": as_number(q)})
 
@@ -197,25 +241,38 @@ def assemble_works(tables: list[Table], report: Report) -> list[dict]:
     for t in tables:
         if t.kind != "vor":
             continue
+        last_rows = []  # продолжение наименования не переходит на другой лист
+        fresh = True  # ещё не было ни одной строки на этом листе
         for r in range(t.header_rows, len(t.cells)):
             row = t.cells[r]
+            page_start, fresh = fresh, False
             name_cell = cell(t, row, "name")
             name = cell_text(name_cell)
             num = cell_text(cell(t, row, "num"))
             unit_cell, qty_cell = cell(t, row, "unit"), cell(t, row, "qty")
-            has_qty = bool(qty_cell.text.strip())
+            has_qty = has_value(qty_cell)
             has_num = bool(re.search(r"\d", num))
             if not name and not has_qty:
+                if has_num:
+                    # номер новой работы есть, а наименование не прочитано: прежняя работа закончилась
+                    report.add(t.page, r, "наименование работы не прочитано", f"№ {num}")
+                    parent, needed = "", False
+                else:
+                    fresh = page_start
                 last_rows = []  # пустая строка: дальше уже не продолжение
+                continue
+            if name and not is_dash_line(name) and is_needed_qty(name):
+                # «Потребное кол-во» (с номером или без): дальше материалы до следующей работы
+                parent, needed, last_rows = "", True, []
                 continue
 
             dash = is_dash_line(name) or (not has_num and has_qty and name_cell.indent > CENTER_INDENT)
             if has_num or (not dash and has_qty):
                 # новая работа
-                needed = is_needed_qty(name)
+                needed = False
                 parent = clean_name(name)
                 last_rows = []
-                if needed or not has_qty:
+                if not has_qty:
                     continue
                 full = parent
             elif dash:
@@ -230,6 +287,10 @@ def assemble_works(tables: list[Table], report: Report) -> list[dict]:
                 # текст без номера и количества: заголовок раздела (по центру) или продолжение наименования
                 if name_cell.indent > CENTER_INDENT and not name[:1].islower():
                     parent, needed, last_rows = "", False, []
+                elif page_start and not name[:1].islower():
+                    # первая строка листа без номера: новая работа (номер мог не прочитаться),
+                    # а не продолжение наименования с прошлого листа
+                    parent, needed, last_rows = clean_name(name), False, []
                 elif last_rows or parent:
                     tail = clean_name(name)
                     parent = f"{parent} {tail}".strip()
@@ -257,8 +318,11 @@ COLUMN_NUMBERS_MIN = 4  # строка с номерами граф «1 2 3 …�
 
 
 def is_column_numbers(row: list[Cell]) -> bool:
+    """Строка с номерами граф под шапкой: почти все ячейки — малые целые, по возрастанию."""
     vals = [cell_text(c) for c in row if cell_text(c)]
-    return len(vals) >= COLUMN_NUMBERS_MIN and all(re.fullmatch(r"\d{1,2}\.?", v) for v in vals)
+    nums = [int(v.rstrip(".")) for v in vals if re.fullmatch(r"\d{1,2}\.?", v)]
+    return (len(nums) >= COLUMN_NUMBERS_MIN and len(nums) >= 0.7 * len(vals)
+            and all(a < b for a, b in zip(nums, nums[1:])))
 
 
 def is_section_title(name: str) -> bool:
@@ -281,7 +345,7 @@ def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
             pos = cell_text(cell(t, row, "pos"))
             mark = cell_text(cell(t, row, "mark"))
             unit_cell, qty_cell = cell(t, row, "unit"), cell(t, row, "qty")
-            if not (name or mark or qty_cell.text.strip()):
+            if not (name or mark or has_value(qty_cell)):
                 continue
             m = POS_PREFIX.match(name)
             if not re.fullmatch(r"\d+(\.\d+)*\.?", pos or "-"):
@@ -299,10 +363,10 @@ def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
                 current["names"].append(name)
             if mark:
                 current["marks"].append(mark)
-            if qty_cell.text.strip() and current["qty"] is None:
+            if has_value(qty_cell) and current["qty"] is None:
                 current["qty"], current["unit"] = qty_cell, unit_cell
                 current["qty_page"], current["qty_row"] = t.page, r
-            elif qty_cell.text.strip():
+            elif has_value(qty_cell):
                 report.add(t.page, r, "второе количество у позиции, не использовано", cell_text(qty_cell))
             if unit_cell.text.strip() and current["unit"] is not None and not current["unit"].text.strip():
                 current["unit"] = unit_cell
