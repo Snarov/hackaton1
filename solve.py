@@ -15,8 +15,14 @@ def main(argv: list[str]) -> int:
     from smetchik.pipeline import run
 
     answer = run(src)
+    report = answer.pop("_report", [])
     with open(dst, "w", encoding="utf-8") as f:
         json.dump(answer, f, ensure_ascii=False, indent=1)
+    # что не удалось прочитать — отдельным файлом рядом с ответом: в ответ не подставляется
+    if report:
+        with open(f"{dst.removesuffix('.json')}.report.json", "w", encoding="utf-8") as f:
+            json.dump(report, f, ensure_ascii=False, indent=1)
+        print(f"не прочитано: {len(report)} (см. отчёт рядом с ответом)", file=sys.stderr)
     print(f"{dst}: материалов {len(answer['materials'])}, работ {len(answer['works'])}, "
           f"{time.time() - t0:.1f} с", file=sys.stderr)
     return 0

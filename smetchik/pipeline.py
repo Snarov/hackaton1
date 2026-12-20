@@ -7,6 +7,7 @@ from pathlib import Path
 
 import cv2
 
+from .assemble import Report, assemble_materials, assemble_works
 from .classify import classify
 from .pages import Page, prepare, render
 from .tables import Table, find_table
@@ -71,4 +72,10 @@ def run(pdf_path: str) -> dict:
         if dbg:
             dump_table(dbg, page, table)
         tables.append(table)
-    return {"materials": [], "works": []}
+    report = Report()
+    materials = assemble_materials(tables, report)
+    works = assemble_works(tables, report)
+    if dbg:
+        with open(dbg / "report.json", "w", encoding="utf-8") as f:
+            json.dump(report.items, f, ensure_ascii=False, indent=1)
+    return {"materials": materials, "works": works, "_report": report.items}

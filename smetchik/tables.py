@@ -48,6 +48,7 @@ class Cell:
     ink: int = 0
     source: str = ""  # rapid | tesseract
     sup: str = ""  # верхний индекс в единице измерения: "2" | "3" | ""
+    indent: float = 0.0  # отступ первой строки текста от левой границы ячейки, доля ширины
 
 
 @dataclass
@@ -222,6 +223,16 @@ SPLIT_ACCEPT_SCORE = 0.8  # полосу, прочитанную целиком 
 MIN_TEXT_SHARE = 0.6  # доля букв, цифр и пробелов в строке; меньше — мусор
 
 
+def text_start(ink: np.ndarray, band: tuple[int, int, int, int]) -> int:
+    """Левый край текста в полосе по знакам, а не по пятнам: мелкие компоненты не считаются."""
+    y0, y1, x0, x1 = band
+    b = ink[y0:y1 + 1]
+    n, _, stats, _ = cv2.connectedComponentsWithStats(b, connectivity=8)
+    h = y1 - y0 + 1
+    xs = [x for x, y, w, hh, area in stats[1:] if hh >= 0.3 * h and area >= 3 * MIN_COMPONENT_PX]
+    return int(min(xs)) if xs else x0
+
+
 def is_noise(text: str, score: float, role: str | None) -> bool:
     """Пятна и обрывки линий: без букв и цифр, сплошные знаки или одиночный знак с низкой уверенностью."""
     core = "".join(ch for ch in text if ch.isalnum() or ch == "№")
@@ -286,7 +297,10 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
                 text, score, source = alt, 0.5, "tesseract"
         return band, text.strip(), score, source
 
-    for band, parts in text_bands(ink, line_h):
+    bands = text_bands(ink, line_h)
+    if bands:
+        cell.indent = text_start(ink, bands[0][0]) / max(ink.shape[1], 1)
+    for band, parts in bands:
         reads = [read_band(band)]
         # высокая полоса, прочитанная неуверенно, — пробуем как несколько строк
         if parts and reads[0][2] < SPLIT_ACCEPT_SCORE:
