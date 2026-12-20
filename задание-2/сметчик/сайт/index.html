@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Задание 2. Сметчик</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;700&family=Unbounded:wght@700&display=swap">
+<style>
+/* Стиль главной мини-веба (generator/landing.html): заголовок Unbounded, текст Golos, метки мятные заглавные */
+:root{--ink:#12142A;--panel:#1E2145;--shadow:#05060F;--paper:#F1ECDD;--mint:#7CF29A;--mute:#4A4E6E;--amber:#F2C14E;
+  --head:'Unbounded','Golos Text',system-ui,sans-serif;--text:'Golos Text',system-ui,sans-serif}
+*{box-sizing:border-box}
+html{background:var(--ink)}
+body{margin:0;min-height:100vh;color:var(--paper);font:400 18px/1.6 var(--text);background:var(--ink)}
+.scene{position:fixed;left:0;right:0;bottom:0;width:100%;height:62vh;z-index:0;display:block}
+.veil{position:fixed;inset:0;z-index:1;pointer-events:none;
+  background:linear-gradient(90deg,var(--ink) 0,rgba(18,20,42,.93) 40%,rgba(18,20,42,.4) 64%,rgba(18,20,42,0) 82%)}
+.wrap{position:relative;z-index:2;max-width:1200px;margin:0 auto;padding:40px 48px 120px}
+.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:7vh}
+main{max-width:660px}
+p{margin:0 0 18px}
+a{color:var(--mint)}
+.mark,h1,h2,.case .q,.go{font-family:var(--head);font-weight:700;color:var(--paper)}
+.mark{font-size:15px;letter-spacing:.12em}
+h1{margin:0 0 24px;font-size:clamp(34px,5vw,58px);line-height:1.12;letter-spacing:-.01em}
+h2{margin:0 0 22px;font-size:clamp(22px,2.6vw,29px);line-height:1.3}
+.case .q{margin:24px 0 14px;font-size:clamp(20px,2.4vw,26px);line-height:1.3}
+.kick,.hud,.case .no,.file summary,.place{font:700 14px/1.4 var(--text);letter-spacing:.15em;text-transform:uppercase;color:var(--mint)}
+.kick{margin:0 0 14px}
+.hud b{display:inline-block;width:8px;height:8px;background:var(--mint);margin-right:10px;animation:blink 1.6s steps(1) infinite}
+@keyframes blink{50%{opacity:.2}}
+.role{margin-top:44px}
+.file{margin:24px 0 34px}
+.file summary{display:inline-flex;align-items:center;gap:12px;cursor:pointer;list-style:none;padding:13px 22px;border:3px solid var(--mint);user-select:none}
+.file summary::-webkit-details-marker{display:none}
+.file summary:hover{background:rgba(124,242,154,.08)}
+.file summary:focus-visible{outline:3px solid var(--paper);outline-offset:3px}
+.file[open] summary{border-color:var(--mute)}
+.file[open] .arr{transform:rotate(90deg)}
+.arr{display:inline-block;transition:transform .15s}
+.file .opened,.file[open] .shut{display:none}.file[open] .opened{display:inline}
+.file[open] .case{animation:reveal .35s steps(5)}
+@keyframes reveal{from{clip-path:inset(0 0 100% 0)}to{clip-path:inset(0 0 0 0)}}
+.case{margin:18px 0 0;padding:26px 30px 24px;background:rgba(30,33,69,.85);border:3px solid var(--mute);position:relative}
+.case::before{content:"";position:absolute;left:-3px;top:-3px;width:14px;height:14px;background:var(--mint)}
+.case ul{margin:0 0 14px;padding-left:22px}.case li{margin:0 0 6px}
+.go{display:inline-flex;align-items:center;gap:14px;padding:18px 30px;background:var(--mint);color:var(--ink);
+  font-size:17px;letter-spacing:.04em;text-decoration:none;box-shadow:6px 6px 0 var(--shadow);transition:transform .08s,box-shadow .08s}
+.go:hover{transform:translate(-2px,-2px);box-shadow:8px 8px 0 var(--shadow)}
+.go:active{transform:translate(4px,4px);box-shadow:2px 2px 0 var(--shadow)}
+.after{margin:18px 0 0;color:#C9C5B8}
+.block{margin-top:56px;padding-top:30px;border-top:2px solid var(--mute)}
+.steps{margin:0 0 8px;padding:0;list-style:none;counter-reset:st}
+.steps>li{position:relative;margin:0 0 20px;padding-left:52px;counter-increment:st}
+.steps>li::before{content:counter(st);position:absolute;left:0;top:0;width:34px;height:34px;display:flex;align-items:center;justify-content:center;
+  font:700 16px/1 var(--head);color:var(--ink);background:var(--mint)}
+code{font:15px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1px 6px;background:var(--panel)}
+pre{margin:14px 0 0;padding:18px 20px;overflow-x:auto;background:rgba(30,33,69,.92);border:3px solid var(--mute);
+  font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--paper)}
+pre code{padding:0;background:none;font:inherit}
+pre.math{border-color:var(--mint);font-size:17px;line-height:1.9}
+pre .c{color:#9AA0C8}pre .k{color:var(--mint)}
+.warn{margin:22px 0 0;padding:20px 24px;border:3px solid var(--amber);background:rgba(242,193,78,.07)}
+.warn b{color:var(--amber)}
+.rules{margin:0 0 18px;padding-left:22px}.rules li{margin:0 0 8px}
+.fine{margin-top:48px;padding-top:22px;border-top:2px solid var(--mute);max-width:600px;color:#C9C5B8}
+.place{position:fixed;right:24px;bottom:14px;z-index:2;font-size:12px;opacity:.55}
+@media (max-width:720px){
+  body{font-size:17px}.wrap{padding:28px 22px 140px}.top{margin-bottom:8vh}.hud,.place{display:none}
+  .scene{height:40vh;opacity:.55}.veil{background:rgba(18,20,42,.6)}
+  .case{padding:22px 20px}
+}
+</style>
+</head>
+<body>
+<!-- Пиксельная сцена: ночная трасса, опоры с провисающим кабелем, барабан с кабелем и рулетка -->
+<svg class="scene" viewBox="0 0 1600 560" preserveAspectRatio="xMaxYMax slice" shape-rendering="crispEdges" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <g fill="#7CF29A">
+    <rect x="1180" y="40" width="6" height="6" opacity=".7"/><rect x="1320" y="90" width="4" height="4" opacity=".5"/>
+    <rect x="980" y="70" width="4" height="4" opacity=".6"/><rect x="1500" y="30" width="6" height="6" opacity=".5"/>
+    <rect x="860" y="120" width="4" height="4" opacity=".4"/><rect x="1420" y="150" width="4" height="4" opacity=".6"/>
+  </g>
+  <g fill="#A9B0D6">
+    <rect x="1060" y="30" width="4" height="4" opacity=".7"/><rect x="1250" y="130" width="4" height="4" opacity=".5"/>
+    <rect x="1560" y="110" width="4" height="4" opacity=".6"/><rect x="920" y="40" width="4" height="4" opacity=".5"/>
+  </g>
+  <!-- луна -->
+  <g fill="#F1ECDD" opacity=".9">
+    <rect x="1440" y="56" width="30" height="6"/><rect x="1434" y="62" width="12" height="30"/><rect x="1440" y="92" width="30" height="6"/>
+  </g>
+  <!-- земля и дорога -->
+  <rect x="0" y="430" width="1600" height="130" fill="#0B0C1C"/>
+  <rect x="0" y="470" width="1600" height="54" fill="#1E2145"/>
+  <g fill="#F2C14E" opacity=".85">
+    <rect x="640" y="494" width="48" height="6"/><rect x="760" y="494" width="48" height="6"/><rect x="880" y="494" width="48" height="6"/>
+    <rect x="1000" y="494" width="48" height="6"/><rect x="1120" y="494" width="48" height="6"/><rect x="1240" y="494" width="48" height="6"/>
+    <rect x="1360" y="494" width="48" height="6"/><rect x="1480" y="494" width="48" height="6"/>
+  </g>
+  <!-- опоры -->
+  <g fill="#4A4E6E">
+    <rect x="760" y="250" width="10" height="220"/><rect x="742" y="250" width="46" height="8"/>
+    <rect x="1060" y="230" width="10" height="240"/><rect x="1042" y="230" width="46" height="8"/>
+    <rect x="1360" y="250" width="10" height="220"/><rect x="1342" y="250" width="46" height="8"/>
+  </g>
+  <!-- провисающий кабель (лесенкой) -->
+  <g fill="#7CF29A">
+    <rect x="770" y="258" width="40" height="4"/><rect x="810" y="262" width="40" height="4"/><rect x="850" y="266" width="50" height="4"/>
+    <rect x="900" y="270" width="60" height="4"/><rect x="960" y="266" width="50" height="4"/><rect x="1010" y="258" width="50" height="4"/>
+    <rect x="1070" y="238" width="40" height="4"/><rect x="1110" y="244" width="40" height="4"/><rect x="1150" y="250" width="50" height="4"/>
+    <rect x="1200" y="256" width="60" height="4"/><rect x="1260" y="252" width="50" height="4"/><rect x="1310" y="256" width="50" height="4"/>
+  </g>
+  <!-- метки длины над пролётами -->
+  <g fill="#F1ECDD" opacity=".75">
+    <rect x="890" y="226" width="4" height="16"/><rect x="894" y="232" width="56" height="4"/><rect x="950" y="226" width="4" height="16"/>
+    <rect x="1190" y="210" width="4" height="16"/><rect x="1194" y="216" width="56" height="4"/><rect x="1250" y="210" width="4" height="16"/>
+  </g>
+  <!-- барабан с кабелем -->
+  <g>
+    <rect x="1150" y="360" width="16" height="110" fill="#4A4E6E"/>
+    <rect x="1254" y="360" width="16" height="110" fill="#4A4E6E"/>
+    <rect x="1166" y="380" width="88" height="70" fill="#7CF29A" opacity=".85"/>
+    <g fill="#12142A" opacity=".55">
+      <rect x="1166" y="392" width="88" height="4"/><rect x="1166" y="408" width="88" height="4"/><rect x="1166" y="424" width="88" height="4"/><rect x="1166" y="440" width="88" height="4"/>
+    </g>
+    <rect x="1134" y="352" width="152" height="8" fill="#A9B0D6" opacity=".6"/>
+    <rect x="1134" y="468" width="152" height="6" fill="#A9B0D6" opacity=".6"/>
+  </g>
+  <!-- кабель с барабана к колодцу -->
+  <g fill="#7CF29A"><rect x="1080" y="446" width="86" height="4"/><rect x="1040" y="450" width="40" height="4"/><rect x="1004" y="454" width="36" height="4"/></g>
+  <!-- колодец -->
+  <rect x="960" y="448" width="44" height="18" fill="#4A4E6E"/><rect x="966" y="442" width="32" height="6" fill="#A9B0D6" opacity=".7"/>
+  <!-- рулетка -->
+  <g>
+    <rect x="1380" y="420" width="44" height="40" fill="#F2C14E"/><rect x="1392" y="432" width="20" height="16" fill="#12142A" opacity=".6"/>
+    <rect x="1424" y="452" width="140" height="6" fill="#F2C14E" opacity=".9"/>
+    <g fill="#12142A" opacity=".6"><rect x="1440" y="452" width="2" height="6"/><rect x="1470" y="452" width="2" height="6"/><rect x="1500" y="452" width="2" height="6"/><rect x="1530" y="452" width="2" height="6"/></g>
+  </g>
+</svg>
+<div class="veil"></div>
+<div class="wrap">
+  <header class="top">
+    <span class="mark">ХАКАТОН<i>·</i>2</span>
+    <span class="hud"><b></b>смета открыта · тендер завтра</span>
+  </header>
+  <main>
+    <p class="kick">Новая роль: сметчик</p>
+    <h1>Пора считать кабель</h1>
+    <p>Дело «БагоКорпа» раскрыто. Детективное агентство закрыто. Аванс потрачен, плащ висит в шкафу, лупу забрал кот. Клиенты больше не звонят, зато позвонили из проектной конторы. Теперь у вас новая работа: вы сметчик. Погонь не будет, зато будут погонные метры.</p>
+    <p>Утро. На столе остывший кофе и папка с рабочей документацией. Волоконно-оптический кабель тянут к порталу над автодорогой. В папке девять листов скана. Сначала общие данные, план и две схемы. Потом ведомость объёмов работ на трёх листах и спецификация на двух. Старая привычка берёт своё, и вы сразу находите улику: в спецификации кто-то поправил марку кабеля от руки.</p>
+    <p>Звонит телефон. Это подрядчик, и он нервничает. Завтра у него тендер, а он до сих пор не знает, сколько закупать кабеля, труб, колодцев и люков и какие работы его ждут. Посчитаете мало, и он проест всю прибыль. Посчитаете много, и тендер уйдёт соседу. И как на допросе, на слово он не верит: у каждой цифры должна быть страница, откуда она взята.</p>
+
+    <section class="role">
+      <p class="kick">Ваша задача: программа-сметчик</p>
+      <p>Вручную такое считают до ночи, а папок в шкафу ещё десятки. И плащ оттуда пришлось убрать. Так что считать будете не вы, а ваша программа.</p>
+      <details class="file">
+        <summary><span class="arr">▸</span><span class="shut">Открыть задание № 2</span><span class="opened">Задание № 2</span></summary>
+        <div class="case">
+          <div class="no">Задание № 2 · к тендеру</div>
+          <p class="q">Превратите PDF рабочей документации в два перечня</p>
+          <ul>
+            <li><b>Материалы и оборудование</b> из спецификации. Нужны наименование, марка, единица и количество.</li>
+            <li><b>Работы с объёмами</b> из ведомости объёмов работ. Нужны наименование, единица и количество.</li>
+            <li>Каждую строку нужно обосновать. Укажите <b>номер страницы</b> исходной документации, откуда она взята.</li>
+          </ul>
+          <p>Исходный документ это скан в PDF без текстового слоя. Фамилии, подписи, печати и названия организаций закрашены. Для задачи они не нужны.</p>
+          <p><b>Алгоритм без LLM.</b> Нужен детерминированный конвейер. Он должен разбирать это и другие такие задания одинаково, предсказуемо, быстро и дёшево. Распознавать текст можно, но только локально.</p>
+          <p style="margin:0"><b>Данные не покидают контур.</b> Документация защищена. Передавать её наружу нельзя никому, в том числе провайдерам LLM и облачным сервисам распознавания.</p>
+        </div>
+      </details>
+      <a class="go" href="/zadanie-2-smetchik.zip" download>Скачать задание ↓</a>
+      <p class="after">В архиве лежат документ (PDF, около 30 МБ), полное условие <code>ЗАДАНИЕ.md</code>, пример ответа и шаблон репозитория.</p>
+    </section>
+
+    <section class="block">
+      <p class="kick">Как начать</p>
+      <h2>Ключ, программа, сдача</h2>
+      <ol class="steps">
+        <li><b>Получите ключ</b> у бота <a href="https://t.me/ai_agents_minsk_hahaton_bot" target="_blank" rel="noopener">@ai_agents_minsk_hahaton_bot</a>, кнопка «Получить ключ». Ключ от первого задания не подойдёт.</li>
+        <li><b>Скачайте архив</b> и прочитайте <code>ЗАДАНИЕ.md</code>. Там формат ответа и правила эталона.</li>
+        <li><b>Напишите программу.</b> На входе PDF, на выходе <code>answer.json</code>.</li>
+        <li><b>Проверьте ответ</b> через API оценки. До начала конкурса действует лимит: одна оценка в 10 минут на ключ.</li>
+        <li><b>Сдайте решение.</b> Пришлите боту ссылку на открытый репозиторий GitHub, кнопка «Сдать задание». В репозитории нужны код, <code>README.md</code> с запуском одной командой, <code>SOLUTION.md</code> с пояснением решения и <code>answer.json</code>, вывод программы как есть. Сдавать можно много раз, считается последняя ссылка.</li>
+      </ol>
+    </section>
+
+    <section class="block">
+      <p class="kick">Как проверить себя</p>
+      <h2>API оценки</h2>
+      <p>До начала конкурса действует лимит: одна оценка в 10 минут на ключ. Собираемся очно 21 декабря в 18:00 по минскому времени. Тогда лимит снимем, и проверять можно будет сколько угодно. Запрос с ошибкой 400 или 404 попытку не тратит.</p>
+<pre><code><span class="k">POST</span> http://hackathon2.hahaton.cloudpark.site/api/score
+Authorization: Bearer &lt;ключ&gt;
+Content-Type: application/json</code></pre>
+      <p style="margin:18px 0 0">В теле запроса номер задания и ответ в формате <code>answer.json</code>. Значения в примере выдуманы.</p>
+<pre><code>{
+  "task": "vok",                       <span class="c">// всегда "vok"</span>
+  "answer": {
+    "materials": [                     <span class="c">// спецификация</span>
+      {"page": 8,                      <span class="c">// страница PDF, счёт с 1</span>
+       "pos": "1.1",                   <span class="c">// номер позиции, не оценивается</span>
+       "name": "Кабель волоконно-оптический",
+       "mark": "ОКЛ-0,22-4",           <span class="c">// марка, если её нет, то ""</span>
+       "unit": "км",
+       "qty": 0.15},                   <span class="c">// число как в документе</span>
+      {"page": 9, "pos": "4.2", "name": "Муфта оптическая", "mark": "", "unit": "шт", "qty": 1}
+    ],
+    "works": [                         <span class="c">// ведомость объёмов работ</span>
+      {"page": 5, "name": "Прокладка кабеля в лотке", "unit": "км", "qty": 0.02},
+      {"page": 6, "name": "Разработка грунта вручную", "unit": "м3", "qty": 1.5}
+    ]
+  }
+}</code></pre>
+      <p style="margin:18px 0 0">Ответ <code>200 OK</code>:</p>
+<pre><code>{
+  "task": "vok",
+  "materials": {"f1": 0.878, "precision": 0.9, "recall": 0.8571,
+                "rows": 20, "etalon_rows": 21},
+  "mark_acc": 0.7,                     <span class="c">// доля верных марок, в score не входит</span>
+  "works": {"f1": 0.7629, "precision": 0.8043, "recall": 0.7255,
+            "rows": 46, "etalon_rows": 51},
+  "score": 0.8205,                     <span class="c">// среднее F1 по материалам и работам</span>
+  "next_score_in_s": 600               <span class="c">// через сколько секунд следующая оценка</span>
+}</code></pre>
+      <p style="margin:18px 0 0">Строка засчитана, если совпали страница, единица и количество, а наименование похоже на эталонное. Какие именно строки не совпали, API не показывает.</p>
+      <p><b>Как считается score.</b> Материалы и работы оцениваются отдельно.</p>
+<pre class="math"><code>precision = совпавшие строки / строки ответа        <span class="c">// точность</span>
+recall    = совпавшие строки / строки эталона       <span class="c">// полнота</span>
+
+F1        = 2 · precision · recall / (precision + recall)
+
+score     = (F1 материалов + F1 работ) / 2</code></pre>
+      <p style="margin:18px 0 0">Лишние строки снижают точность, пропущенные снижают полноту.</p>
+      <p><b>Расчёт для примера выше.</b> Материалы: в ответе 20 строк, в эталоне 21, совпали 18.</p>
+<pre class="math"><code>precision = 18 / 20 = 0.9
+recall    = 18 / 21 = 0.857
+F1        = 2 · 0.9 · 0.857 / (0.9 + 0.857) = 0.878</code></pre>
+      <p style="margin:18px 0 0">Работы: в ответе 46 строк, в эталоне 51, совпали 37.</p>
+<pre class="math"><code>precision = 37 / 46 = 0.804
+recall    = 37 / 51 = 0.725
+F1        = 2 · 0.804 · 0.725 / (0.804 + 0.725) = 0.763</code></pre>
+      <p style="margin:18px 0 0">Итог.</p>
+<pre class="math"><code>score     = (0.878 + 0.763) / 2 = 0.82</code></pre>
+      <p style="margin:18px 0 0"></p>
+      <p>Ошибка приходит как JSON с полем <code>error</code>:</p>
+<pre><code><span class="k">400</span> {"error": "answer.materials: нужен список строк"}    <span class="c">// неверное тело</span>
+<span class="k">401</span> {"error": "нужен личный ключ: Authorization: Bearer &lt;ключ&gt;"}
+<span class="k">404</span> {"error": "нет задания «2»", "tasks": ["vok"]}
+<span class="k">413</span> {"error": "ответ больше 5000000 байт"}
+<span class="k">429</span> {"error": "лимит оценок, следующая через 9 мин 59 с",
+     "retry_after": 599.3}                              <span class="c">// и заголовок Retry-After</span></code></pre>
+      <p style="margin:18px 0 0">Отправить <code>answer.json</code> через curl:</p>
+<pre><code>jq '{task: "vok", answer: .}' answer.json &gt; запрос.json
+curl -H "Authorization: Bearer <span class="k">&lt;ключ&gt;</span>" -H "Content-Type: application/json" \
+  --data-binary @запрос.json http://hackathon2.hahaton.cloudpark.site/api/score</code></pre>
+    </section>
+
+    <section class="block">
+      <p class="kick">Как будем оценивать</p>
+      <h2>Эталон, подгонка, контур</h2>
+      <ol class="steps">
+        <li><b>Близость к эталону.</b> Запускаем программу по <code>README.md</code> на выданном документе и на похожих документах, которых вы не видели. Сравниваем так же, как API оценки.</li>
+        <li><b>Подгонка.</b> Человек читает код и <code>SOLUTION.md</code>. Плохо, если в коде есть строки, числа и номера страниц из документа, правила вроде «если лист 5, то…», вывод правлен руками или ответ подобран через API.</li>
+        <li><b>Контур и детерминизм.</b> Программа работает без LLM и без обращений в сеть. Повторный запуск даёт тот же результат. Смотрим также время работы на документ.</li>
+      </ol>
+    </section>
+  </main>
+</div>
+<div class="place">Трасса Р-23 · пикет 106 · 08:15</div>
+</body>
+</html>

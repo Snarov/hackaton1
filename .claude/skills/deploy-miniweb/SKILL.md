@@ -43,8 +43,12 @@ deploy/deploy.sh verify     # проверка снаружи
 deploy/deploy.sh keys --count 100       # ключи участникам (или файл с именами)
 deploy/deploy.sh status
 deploy/deploy.sh mcp-token # токен сервера ключей
-deploy/deploy.sh submissions # сдачи заданий: репозиторий, время, участник
+deploy/deploy.sh submissions # сдачи заданий: репозиторий, время, участник (первое и второе задание)
+deploy/deploy.sh task2       # второе задание «Сметчик»: сайт hackathon2.<BASE>, оценщик, бот на ключи задания
+deploy/deploy.sh task2-verify
 ```
+
+**На сервере вручную добавлен второй мир** (`delo2.<BASE>`, `/srv/miniweb2`, блоки в `deploy/sites/`). `code` теперь `sites/` не удаляет, но на этой машине локальный `rsync` бывает сломан (`libcrypto.so.4`); `task2` ходит через `tar` по ssh и ничего не удаляет. Перед `code` сверьте серверные `docker-compose.yml` и `nginx.conf` с репозиторием.
 
 Долгие шаги (`world`, `cert`) запускайте в фоне с журналом в scratchpad и следите за журналом. Мир весит около 4,2 ГБ, 270 тыс. файлов.
 

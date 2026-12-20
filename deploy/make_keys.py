@@ -88,16 +88,19 @@ def create_key_if_not_exist(uid: str, path: Path = KEYS) -> tuple:
 
 def main() -> None:
     args = sys.argv[1:]
+    path = KEYS
+    if args[:1] == ["--keys"] and len(args) >= 2:  # другой файл ключей, например keys/keys-vok.tsv второго задания
+        path, args = Path(args[1]), args[2:]
     if not args:
         sys.exit(__doc__)
     if args[0] == "--count":
         names = [f"участник-{i:02d}" for i in range(1, int(args[1]) + 1)]
     else:
         names = [ln.strip() for ln in Path(args[0]).read_text().splitlines() if ln.strip()]
-    got = issue(names)
+    got = issue(names, path)
     new = [f"{key}\t{uid}" for uid, key, existed in got if not existed]
     print("\n".join(new))
-    print(f"\nдописано ключей: {len(new)}, уже были: {len(got) - len(new)} -> {KEYS}", file=sys.stderr)
+    print(f"\nдописано ключей: {len(new)}, уже были: {len(got) - len(new)} -> {path}", file=sys.stderr)
 
 
 if __name__ == "__main__":

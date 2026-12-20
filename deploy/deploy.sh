@@ -9,6 +9,8 @@
 #   deploy/deploy.sh cert         сертификат: CERT=selfsigned (свой центр) или Let's Encrypt wildcard (нужна TXT-запись в DNS)
 #   deploy/deploy.sh up           .env на сервере и docker compose up -d --force-recreate
 #   deploy/deploy.sh verify       проверка снаружи: редирект, 401, поиск, сайт, картинка, гость, задержка
+#   deploy/deploy.sh task2        второе задание «Сметчик»: сайт с архивом и оценщик на hackathon2.<BASE>, бот — на ключи задания
+#   deploy/deploy.sh task2-verify проверка второго задания снаружи
 #   deploy/deploy.sh keys ...     выдать ключи на сервере: keys --count 100 | keys файл-с-именами.txt
 #   deploy/deploy.sh mcp-token    токен сервера ключей (MCP на 127.0.0.1:9100 сервера; с ноутбука: ssh -L 9100:127.0.0.1:9100)
 #   deploy/deploy.sh submissions  сдачи заданий: участник, репозиторий, время (MCP submitTask и телеграм-бот)
@@ -17,6 +19,7 @@
 #
 # Настройки — в deploy/server.env (образец server.env.example). SCHEME=http — без HTTPS: шаг cert пропускается. Вход по ключу, пароль нигде не хранится.
 # TELEGRAM_BOT_TOKEN в server.env — телеграм-бот участников: up переносит токен в .env сервера и запускает бота.
+# Второе задание: TASK2_ETALON — эталон на этой машине (только у организаторов), TASK2_HOST — домен сайта (hackathon2.<BASE>).
 # Список ключей участников живёт на сервере (deploy/keys/keys.tsv) и этим скриптом не перезаписывается.
 set -euo pipefail
 
@@ -31,6 +34,7 @@ SSH_KEY=${SSH_KEY:-$HOME/.ssh/miniweb_deploy}
 REMOTE=${REMOTE:-/srv/miniweb}
 SCHEME=${SCHEME:-https}   # http — без HTTPS и сертификата (nginx слушает только 80)
 SMOKE_UID="проверка-деплоя"   # одним словом: ssh склеивает аргументы пробелами
+TASK2_HOST=${TASK2_HOST:-hackathon2.$BASE}
 SSH_OPTS=(-i "$SSH_KEY" -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=20)
 
 # DIRECT=1: идти мимо VPN. У VPN на этой машине своя таблица маршрутов для соединений без заданного адреса;
@@ -111,17 +115,18 @@ code() {
   say "code: на сервер идёт только то, без чего он не работает -> $REMOTE/app"
   cd "$ROOT"
   local st; st=$(mktemp -d)
-  mkdir -p "$st/deploy" "$st/generator"
+  mkdir -p "$st/deploy" "$st/generator" "$st/задание-2/autoresearch"
   cp deploy/docker-compose.yml deploy/nginx.conf deploy/locations.conf deploy/keys_mcp.py deploy/make_keys.py \
-     deploy/submissions.py deploy/telegram_bot.py "deploy/server-$SCHEME.conf" "$st/deploy/"
+     deploy/submissions.py deploy/telegram_bot.py deploy/score_server.py "deploy/server-$SCHEME.conf" "$st/deploy/"
   cp generator/gateway.py generator/limits.py generator/landing.html "$st/generator/"
+  cp задание-2/autoresearch/evaluate.py "$st/задание-2/autoresearch/"   # функция сопоставления оценщика второго задания
   if [ "$SCHEME" = https ]; then
     case ${CERT:-letsencrypt} in selfsigned) cp deploy/local_cert.sh "$st/deploy/" ;; *) cp deploy/acme_hook.sh "$st/deploy/" ;; esac
   fi
   # из config.toml на сервер идут только разделы сервера (замедлялки и гость): число сайтов, кейсов и прочее про мир там не нужно
   python3 - config.toml "$st/config.toml" <<'PY'
 import re, sys, tomllib
-KEEP = {'["сервер"]', '["гость"]'}
+KEEP = {'["сервер"]', '["гость"]', '["оценщик"]'}
 out, keep = ["# Замедлялки сервера мини-веба.\n"], False
 for line in open(sys.argv[1], encoding="utf-8"):
     m = re.match(r"\s*\[.*\]\s*(#.*)?$", line)
@@ -130,11 +135,12 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if keep:
         out.append(line)
 text = "".join(out)
-assert set(tomllib.loads(text)) <= {"сервер", "гость"} and "сервер" in tomllib.loads(text), "в урезанном config.toml должны остаться только разделы сервера"
+assert set(tomllib.loads(text)) <= {"сервер", "гость", "оценщик"} and "сервер" in tomllib.loads(text), "в урезанном config.toml должны остаться только разделы сервера"
 open(sys.argv[2], "w", encoding="utf-8").write(text)
 PY
   rsync -az --delete --no-owner --no-group --chmod=D755,F644 -e "ssh ${SSH_OPTS[*]}" \
     --exclude '/deploy/certs/' --exclude '/deploy/keys/' --exclude '/deploy/logs/' --exclude '/deploy/.env' \
+    --exclude '/deploy/sites/' --exclude '/deploy/etalons/' --exclude '/deploy/task2-site/' \
     "$st"/ "$SSH_USER@$HOST:$REMOTE/app/"
   rm -rf "$st"
   ssh_ bash -s -- "$REMOTE" "$SCHEME" <<'EOF'
@@ -142,7 +148,7 @@ set -e
 cd "$1/app/deploy"
 chmod +x *.sh 2>/dev/null || true
 install -d -o miniweb -g miniweb logs
-install -d keys certs
+install -d keys certs sites
 # без HTTPS сертификаты и ключи центра на сервере не нужны
 [ "$2" = http ] && find certs -mindepth 1 -delete
 echo "на сервере в app: $(cd .. && find . -type f -not -path './deploy/keys/*' -not -path './deploy/logs/*' | sort | tr '\n' ' ')"
@@ -262,7 +268,7 @@ up() {
   if [ -n "${TELEGRAM_BOT_TOKEN:-}" ]; then
     printf '%s\n' "$TELEGRAM_BOT_TOKEN" | ssh_ "umask 077; cat > $REMOTE/app/deploy/.bot-token"
   fi
-  ssh_ bash -s -- "$REMOTE" "$BASE" "$SCHEME" <<'EOF'
+  ssh_ bash -s -- "$REMOTE" "$BASE" "$SCHEME" "$TASK2_HOST" <<'EOF'
 set -euo pipefail
 umask 077
 cd "$1/app/deploy"
@@ -273,15 +279,17 @@ if [ "$3" = https ]; then
 else
   server=./server-http.conf
 fi
-touch keys/keys.tsv
-chown -R miniweb:miniweb keys   # сервер ключей (MCP) пишет в keys.tsv от имени miniweb; шлюз только читает
+touch keys/keys.tsv keys/keys-vok.tsv keys/submissions-vok.tsv
+chown -R miniweb:miniweb keys   # сервер ключей (MCP) и бот пишут в keys/ от имени miniweb; шлюз и оценщик только читают
 tok=$(grep '^KEYS_MCP_TOKEN=.' .env 2>/dev/null || true)
 [ -n "$tok" ] || tok="KEYS_MCP_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 if [ -s .bot-token ]; then bot="TELEGRAM_BOT_TOKEN=$(head -1 .bot-token)"; rm -f .bot-token
 else bot=$(grep '^TELEGRAM_BOT_TOKEN=.' .env 2>/dev/null || true); fi
-printf 'WORLD=%s/web10k\nBASE=%s\nSCHEME=%s\nNGINX_SERVER=%s\nUID=%s\nGID=%s\n%s\n%s\n' "$1" "$2" "$3" "$server" "$(id -u miniweb)" "$(id -g miniweb)" "$tok" "$bot" > .env
+printf 'WORLD=%s/web10k\nBASE=%s\nSCHEME=%s\nNGINX_SERVER=%s\nUID=%s\nGID=%s\nTASK2_HOST=%s\nSCORE_ETALONS=./etalons\n%s\n%s\n' \
+  "$1" "$2" "$3" "$server" "$(id -u miniweb)" "$(id -g miniweb)" "$4" "$tok" "$bot" > .env
 chmod 600 .env   # токены сервера ключей и бота; umask не меняет права уже существующего файла
 profiles=(--profile mcp)
+[ -s etalons/vok.json ] && profiles+=(--profile score)   # второе задание выложено (deploy.sh task2)
 [ -n "$bot" ] && profiles+=(--profile bot) || docker compose --profile bot rm -sf telegram-bot >/dev/null 2>&1 || true
 docker compose "${profiles[@]}" up -d --force-recreate 2>&1 | tail -8
 for _ in $(seq 1 30); do
@@ -405,9 +413,10 @@ else echo "нет токена"; echo "-"; fi
 body='{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"createKeyIfNotExist","arguments":{"uid":"проверка-mcp-ключа"}}}'
 curl -s -X POST http://127.0.0.1:9100/mcp "${H[@]}" -H "Authorization: Bearer $t" -d "$body" \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["structuredContent"]["key"])' 2>/dev/null || echo
-# ключ, выданный ботом: та же функция бота, в его контейнере и с его правами на keys.tsv (stdin не отдаём: съест скрипт)
+# ключ, выданный ботом: та же функция бота, в его контейнере и с его правами (stdin не отдаём: съест скрипт).
+# С 20.12 бот выдаёт ключи второго задания (keys-vok.tsv): в мир они не пускают, их проверяет task2-verify
 if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
-  docker compose --profile bot exec -T telegram-bot python -c 'import re, sys; sys.path.insert(0, "deploy"); import telegram_bot as b; from pathlib import Path; print(re.search(r"<code>(\w+)</code>", b.give_key("tg:проверка-бота", Path("/keys/keys.tsv"), "")).group(1))' </dev/null 2>/dev/null || echo
+  docker compose --profile bot exec -T telegram-bot python -c 'import re, sys; sys.path.insert(0, "deploy"); import telegram_bot as b; from pathlib import Path; print(re.search(r"<code>(\w+)</code>", b.give_key("tg:проверка-бота", Path("/keys/keys-vok.tsv"), "")).group(1))' </dev/null 2>/dev/null || echo
 else echo "-"; fi
 EOF
 )
@@ -437,9 +446,151 @@ EOF
   case $bk in
     -) echo "  --   ключ из бота не проверяли: нет TELEGRAM_BOT_TOKEN" ;;
     "") bad "бот не выдал ключ" ;;
-    *) expect "ключ из телеграм-бота пускает в мир: сайт, картинка" "200 200" "$(admits "$bk")" ;;
+    *) expect "ключ из бота (второе задание) в мир не пускает" 401 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $bk" "$url")" ;;
   esac
   [ "$fails" -eq 0 ] && say "всё в порядке: $SCHEME://$BASE/" || die "проверок не прошло: $fails"
+}
+
+# ---------------------------------------------------------------------------------------------- task2
+# Второе задание «Сметчик»: сайт с архивом и калибровочный оценщик (score_server.py) на TASK2_HOST, бот — на ключи задания.
+# Только дописывает своё, ничего не удаляет (без rsync --delete): шлюз, контейнер nginx и вторые миры не трогаются,
+# nginx перечитывает блок из sites/ по reload. Пересоздаются только контейнеры оценщика и бота.
+task2() {
+  say "task2: сайт второго задания $SCHEME://$TASK2_HOST/ и оценщик"
+  cd "$ROOT"
+  : "${TASK2_ETALON:?в server.env нет TASK2_ETALON — эталона второго задания на этой машине}"
+  [ -s "$TASK2_ETALON" ] || die "нет эталона $TASK2_ETALON"
+  [ -s deploy/task2-site/index.html ] && [ -s deploy/task2-site/zadanie-2-smetchik.zip ] \
+    || die "сайт не собран: задание-2/сметчик/build.sh"
+  local st; st=$(mktemp -d)
+  mkdir -p "$st/deploy/task2-site" "$st/deploy/sites" "$st/deploy/etalons" "$st/задание-2/autoresearch"
+  cp deploy/docker-compose.yml deploy/nginx.conf deploy/score_server.py deploy/telegram_bot.py deploy/make_keys.py \
+     deploy/submissions.py "$st/deploy/"
+  cp deploy/task2-site/index.html deploy/task2-site/zadanie-2-smetchik.zip "$st/deploy/task2-site/"
+  cp задание-2/autoresearch/evaluate.py "$st/задание-2/autoresearch/"
+  sed "s/__HOST__/$TASK2_HOST/g" deploy/task2-site.conf > "$st/deploy/sites/$TASK2_HOST.conf"
+  # эталон: номер задания для участников — vok, меняется только название
+  python3 - "$TASK2_ETALON" "$st/deploy/etalons/vok.json" <<'PY'
+import json, sys
+et = json.load(open(sys.argv[1], encoding="utf-8"))
+et["title"] = "Задание 2. Сметчик: ВОК на автодороге"
+assert et["materials"] and et["works"], "эталон без строк"
+json.dump(et, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+PY
+  # из config.toml — раздел оценщика: на сервере он дописывается к разделам сервера и гостя
+  python3 - config.toml "$st/оценщик.toml" <<'PY'
+import re, sys, tomllib
+out, keep = [], False
+for line in open(sys.argv[1], encoding="utf-8"):
+    if re.match(r"\s*\[.*\]\s*(#.*)?$", line):
+        keep = line.split("#")[0].strip() == '["оценщик"]'
+    if keep:
+        out.append(line)
+text = "".join(out)
+assert tomllib.loads(text)["оценщик"]["оценок в минуту"] > 0, "у оценщика должен быть лимит"
+open(sys.argv[2], "w", encoding="utf-8").write(text)
+PY
+  tar -C "$st" -cf - . | ssh_ "rm -rf /tmp/task2 && mkdir -p /tmp/task2 && tar -C /tmp/task2 -mxf -"
+  rm -rf "$st"
+  ssh_ bash -s -- "$REMOTE" "$TASK2_HOST" <<'REMOTE'
+set -euo pipefail
+S=/tmp/task2; A=$1/app; D=$A/deploy
+install -d "$A/задание-2/autoresearch" "$D/sites" "$D/task2-site" "$D/keys"
+install -d -m 700 "$D/etalons"
+install -m 644 "$S"/deploy/*.py "$S"/deploy/docker-compose.yml "$S"/deploy/nginx.conf "$D/"
+install -m 644 "$S"/deploy/task2-site/* "$D/task2-site/"
+install -m 644 "$S/задание-2/autoresearch/evaluate.py" "$A/задание-2/autoresearch/"
+install -m 600 "$S/deploy/etalons/vok.json" "$D/etalons/vok.json"
+# раздел оценщика в config.toml сервера: прежний (если был) заменяется
+python3 - "$A/config.toml" "$S/оценщик.toml" <<'PY'
+import re, sys, tomllib
+cfg, add = sys.argv[1], open(sys.argv[2], encoding="utf-8").read()
+out, skip = [], False
+for line in open(cfg, encoding="utf-8"):
+    if re.match(r"\s*\[.*\]\s*(#.*)?$", line):
+        skip = line.split("#")[0].strip() == '["оценщик"]'
+    if not skip:
+        out.append(line)
+text = "".join(out).rstrip("\n") + "\n\n" + add
+assert {"сервер", "оценщик"} <= set(tomllib.loads(text))
+open(cfg, "w", encoding="utf-8").write(text)
+PY
+cd "$D"
+touch keys/keys-vok.tsv keys/submissions-vok.tsv
+chown -R miniweb:miniweb keys
+# ключи задания: организатор (без лимита) и проверка деплоя; ключи мини-веба (keys.tsv) не трогаются
+runuser -u miniweb -- python3 -c 'import sys; sys.path.insert(0, "."); from pathlib import Path; from make_keys import issue; issue(["организатор", "проверка-деплоя"], Path("keys/keys-vok.tsv"))'
+# .env: домен сайта и папка эталонов (up пишет их так же)
+grep -v '^TASK2_HOST=\|^SCORE_ETALONS=' .env > .env.new || true
+printf 'TASK2_HOST=%s\nSCORE_ETALONS=./etalons\n' "$2" >> .env.new
+chmod 600 .env.new && mv .env.new .env
+# блок nginx: проверка конфигурации до reload, при ошибке блок убирается
+install -m 644 "$S/deploy/sites/$2.conf" "sites/$2.conf"
+if ! docker compose exec -T nginx nginx -t </dev/null 2>&1 | tail -2; then
+  rm -f "sites/$2.conf"; echo "nginx -t не прошёл, блок $2 убран" >&2; exit 1
+fi
+docker compose exec -T nginx nginx -s reload </dev/null
+# stdin у docker compose — /dev/null: иначе он съест остаток этого скрипта (ssh bash -s читает его со stdin)
+# только оценщик и бот: шлюз и nginx не пересоздаются (лимиты и блокировки участников мини-веба остаются)
+docker compose --profile score up -d --no-deps score </dev/null 2>&1 | tail -3
+if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
+  docker compose --profile bot up -d --no-deps --force-recreate telegram-bot </dev/null 2>&1 | tail -3
+fi
+for _ in $(seq 1 90); do docker compose --profile score logs score 2>/dev/null | grep -q 'оценщик второго задания' && break; sleep 1; done
+echo "оценщик: $(docker compose --profile score logs score 2>&1 | grep -o 'оценщик второго задания.*' | tail -1 || echo 'не запустился')"
+if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
+  for _ in $(seq 1 20); do docker compose --profile bot logs --since 2m telegram-bot 2>/dev/null | grep -q 'запущен' && break; sleep 1; done
+  echo "телеграм-бот: $(docker compose --profile bot logs --since 2m telegram-bot 2>&1 | grep -o 'бот @.* запущен.*' | tail -1 || echo 'не запустился')"
+fi
+rm -rf "$S"
+REMOTE
+}
+
+task2_verify() {
+  say "task2-verify: $SCHEME://$TASK2_HOST/"
+  local fails=0 B="$SCHEME://$TASK2_HOST" key bk body
+  ok() { printf '  \033[32mok\033[0m   %s\n' "$*"; }
+  bad() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; fails=$((fails + 1)); }
+  expect() { if [ "$2" = "$3" ]; then ok "$1: $3"; else bad "$1: ждали $2, получили $3"; fi; }
+  curl_() { curl -s --max-time 60 ${BIND:+--interface "$BIND"} "$@"; }
+  body=$(curl_ "$B/")
+  grep -q 'Пора считать кабель' <<< "$body" && ok "страница задания" || bad "на $B/ нет страницы задания"
+  expect "архив задания" 200 "$(curl_ -o /tmp/task2-check.zip -w '%{http_code}' "$B/zadanie-2-smetchik.zip")"
+  if python3 -m zipfile -l /tmp/task2-check.zip 2>/dev/null | grep -q 'ВОК_рабочая_документация.pdf'; then ok "в архиве есть документ ($(du -h /tmp/task2-check.zip | cut -f1))"
+  else bad "в архиве нет документа"; fi
+  rm -f /tmp/task2-check.zip
+  local tr; tr="$(curl_ -o /dev/null -w '%{http_code}' --path-as-is "$B/../etalons/vok.json") $(curl_ -o /dev/null -w '%{http_code}' "$B/%2e%2e/etalons/vok.json")"
+  # «..» отбивает nginx (400) или оценщик (404): главное — не 200
+  [[ $tr =~ ^(400|404)\ (400|404)$ ]] && ok "файлы вне сайта не отдаются: $tr" || bad "файлы вне сайта: ждали 400/404, получили $tr"
+  expect "API без ключа" 401 "$(curl_ -o /dev/null -w '%{http_code}' "$B/api/tasks")"
+  key=$(ssh_ "awk -F'\t' '\$2==\"$SMOKE_UID\"{print \$1; exit}' $REMOTE/app/deploy/keys/keys-vok.tsv")
+  [ -n "$key" ] || bad "нет ключа задания «$SMOKE_UID»"
+  expect "API с ключом задания: список заданий" 200 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" "$B/api/tasks")"
+  expect "неверный запрос — 400 (попытку не тратит)" 400 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" --data 'x' "$B/api/score")"
+  local c1 c2
+  c1=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" --data '{"task":"vok","answer":{"materials":[],"works":[]}}' "$B/api/score")
+  c2=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" --data '{"task":"vok","answer":{"materials":[],"works":[]}}' "$B/api/score")
+  # первая оценка проходит (или уже потрачена прошлой проверкой меньше 10 минут назад), вторая подряд — всегда 429
+  case $c1 in 200|429) ok "оценка: $c1" ;; *) bad "оценка: ждали 200 или 429, получили $c1" ;; esac
+  expect "вторая оценка подряд — лимит" 429 "$c2"
+  expect "ключ мини-веба в оценщик не пускает" 401 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(smoke_key)" "$B/api/tasks")"
+  bk=$(ssh_ bash -s -- "$REMOTE" <<'REMOTE'
+cd "$1/app/deploy"
+if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
+  docker compose --profile bot exec -T telegram-bot python -c 'import re, sys; sys.path.insert(0, "deploy"); import telegram_bot as b; from pathlib import Path; print(re.search(r"<code>(\w+)</code>", b.give_key("tg:проверка-бота", Path("/keys/keys-vok.tsv"), "")).group(1))' </dev/null 2>/dev/null || echo
+else echo "-"; fi
+REMOTE
+)
+  case $bk in
+    -) echo "  --   ключ из бота не проверяли: нет TELEGRAM_BOT_TOKEN" ;;
+    "") bad "бот не выдал ключ задания" ;;
+    *) local t0=$SECONDS c=
+       while [ $((SECONDS - t0)) -lt 15 ]; do   # оценщик перечитывает ключи раз в 5 секунд
+         c=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $bk" "$B/api/tasks"); [ "$c" = 200 ] && break; sleep 1
+       done
+       expect "ключ из бота пускает в оценщик" 200 "$c" ;;
+  esac
+  [ "$fails" -eq 0 ] && say "второе задание в порядке: $B/" || die "проверок не прошло: $fails"
 }
 
 # ---------------------------------------------------------------------------------------------- прочее
@@ -466,16 +617,17 @@ EOF
 
 mcp_token() { ssh_ "grep '^KEYS_MCP_TOKEN=' $REMOTE/app/deploy/.env | cut -d= -f2-"; }
 
-submissions() { ssh_ "cd $REMOTE/app/deploy && python3 submissions.py keys/submissions.tsv"; }
+submissions() { ssh_ "cd $REMOTE/app/deploy && echo \"первое задание:\" && python3 submissions.py keys/submissions.tsv && echo && echo \"второе задание (Сметчик):\" && python3 submissions.py keys/submissions-vok.tsv"; }
 
 logs() { ssh_ "cd $REMOTE/app/deploy && docker compose exec -T nginx tail -n ${1:-50} /var/log/miniweb/access.log"; }
 
 step=${1:-all}; [ $# -gt 0 ] && shift
 case $step in
   all)    check; server; code; world; cert; up; verify ;;
-  check|server|code|world|cert|up|verify|status) "$step" ;;
+  check|server|code|world|cert|up|verify|status|task2) "$step" ;;
+  task2-verify) task2_verify ;;
   keys|logs) "$step" "$@" ;;
   mcp-token) mcp_token ;;
   submissions) submissions ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

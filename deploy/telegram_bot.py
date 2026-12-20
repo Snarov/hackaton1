@@ -1,15 +1,18 @@
-"""Телеграм-бот хакатона: те же две функции, что у сервера ключей (keys_mcp.py).
+"""Телеграм-бот хакатона: ключ и сдача текущего задания.
 
-  «Получить ключ» (/key)       личный ключ к мини-вебу; уже выдан — тот же ключ снова
+  «Получить ключ» (/key)       личный ключ к оценщику задания; уже выдан — тот же ключ снова
   «Сдать задание» (/submit)    ссылка на репозиторий GitHub; только с ключом, последняя сдача заменяет прежнюю
   «Что сдано» (/status)        текущая сдача
 
 Участник в боте — его аккаунт Телеграма: uid = tg:<id>, так чужой ключ по имени не получить.
-Ключи и сдачи — те же keys/keys.tsv и keys/submissions.tsv, под той же блокировкой.
 Бот отвечает только в личных сообщениях: в группе ключ увидели бы все.
 
-  TELEGRAM_BOT_TOKEN=… python3 telegram_bot.py --site http://hahaton.cloudpark.site/
-  --keys ПУТЬ  --submissions ПУТЬ  --api URL (сервер Bot API, для проверки — поддельный)
+С 20.12 (решение пользователя) бот обслуживает второе задание «Сметчик»: ключи — свой файл keys/keys-vok.tsv
+(оценщик deploy/score_server.py), сдачи — keys/submissions-vok.tsv. Ключи мини-веба (keys/keys.tsv) бот
+больше не выдаёт; выданные раньше работают, как работали. Запись — под той же блокировкой, что у make_keys.py.
+
+  TELEGRAM_BOT_TOKEN=… python3 telegram_bot.py --keys keys/keys-vok.tsv --site http://hackathon2.hahaton.cloudpark.site/
+  --submissions ПУТЬ  --api URL (сервер Bot API, для проверки — поддельный)
 
 Только стандартная библиотека Python 3.11+, long polling (getUpdates): входящих портов не нужно.
 """
@@ -32,7 +35,7 @@ from submissions import BadRepo, NoKey, read, submit  # noqa: E402
 KEY_BTN, SUBMIT_BTN, STATUS_BTN = "Получить ключ", "Сдать задание", "Что сдано"
 KEYBOARD = {"keyboard": [[{"text": KEY_BTN}, {"text": SUBMIT_BTN}], [{"text": STATUS_BTN}]],
             "resize_keyboard": True, "is_persistent": True}
-COMMANDS = [{"command": "key", "description": "Получить личный ключ к мини-вебу"},
+COMMANDS = [{"command": "key", "description": "Получить личный ключ к заданию «Сметчик»"},
             {"command": "submit", "description": "Сдать задание: ссылка на репозиторий GitHub"},
             {"command": "status", "description": "Что сейчас сдано"},
             {"command": "help", "description": "Что умеет бот"}]
@@ -41,12 +44,13 @@ LINK = re.compile(r"(?:https?://)?(?:www\.)?github\.com/\S*", re.IGNORECASE)
 
 def help_text(site: str) -> str:
     return (
-        "Бот хакатона: ключ к мини-вебу и сдача задания.\n\n"
-        f"<b>{KEY_BTN}</b> (/key) — личный ключ для агента. Если ключ уже получали, придёт тот же.\n"
+        "Бот хакатона, задание «Сметчик»: ключ к оценщику и сдача решения.\n\n"
+        f"<b>{KEY_BTN}</b> (/key) — личный ключ к оценщику задания. Если ключ уже получали, придёт тот же. "
+        "Это новый ключ, не ключ мини-веба из первого задания.\n"
         f"<b>{SUBMIT_BTN}</b> (/submit &lt;ссылка&gt;) — ссылка на ваш репозиторий GitHub. "
         "Сдавать можно сколько угодно раз, засчитывается последняя ссылка. Сначала нужен ключ.\n"
         f"<b>{STATUS_BTN}</b> (/status) — что сейчас сдано.\n\n"
-        f"Мини-веб: {html.escape(site)}"
+        f"Задание, документ и описание API: {html.escape(site)}"
     )
 
 
@@ -62,10 +66,12 @@ def contact_of(user: dict) -> str:
 def give_key(uid: str, keys: Path, site: str) -> str:
     uid, key, existing = create_key_if_not_exist(uid, keys)
     log(("возвращён существующий ключ: " if existing else "выдан ключ: ") + uid)
-    head = "Ваш ключ уже был выдан, вот он:" if existing else "Ваш личный ключ:"
+    head = "Ваш ключ к заданию «Сметчик» уже был выдан, вот он:" if existing else "Ваш личный ключ к заданию «Сметчик»:"
+    api = site.rstrip("/") + "/api/score"
     return (f"{head}\n<code>{key}</code>\n\n"
-            f"Агент передаёт его в каждом запросе к мини-вебу:\n<code>Authorization: Bearer {key}</code>\n\n"
-            f"Мини-веб: {html.escape(site)}")
+            f"Передавайте его в запросе к оценщику:\n<code>Authorization: Bearer {key}</code>\n"
+            f"Оценщик: <code>POST {html.escape(api)}</code> — не чаще одного раза в 10 минут.\n\n"
+            f"Задание и документ: {html.escape(site)}")
 
 
 def do_submit(uid: str, repo: str, keys: Path, subs: Path | None, contact: str) -> str:
@@ -135,7 +141,7 @@ class Api:
 def run(api: Api, keys: Path, subs: Path | None, site: str) -> None:
     me = api("getMe")
     api("setMyCommands", commands=COMMANDS)
-    log(f"бот @{me.get('username')} запущен, ключи — {keys}, мини-веб — {site}")
+    log(f"бот @{me.get('username')} запущен, ключи — {keys}, задание — {site}")
     offset, pause = None, 1
     while True:
         try:
@@ -168,7 +174,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--keys", default=str(KEYS), help="файл ключ<TAB>участник")
     ap.add_argument("--submissions", help="файл сдач (по умолчанию submissions.tsv рядом с ключами)")
-    ap.add_argument("--site", required=True, help="адрес мини-веба для участников, например http://miniweb.example/")
+    ap.add_argument("--site", required=True, help="сайт задания для участников, например http://hackathon2.miniweb.example/")
     ap.add_argument("--api", default="https://api.telegram.org", help="сервер Bot API")
     a = ap.parse_args()
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "")

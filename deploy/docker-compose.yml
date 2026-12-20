@@ -41,6 +41,9 @@ services:
       - ./locations.conf:/etc/nginx/locations.conf:ro
       - ${NGINX_SERVER:-./server-https.conf}:/etc/nginx/miniweb-server.conf:ro
       - ./certs:/etc/nginx/certs:ro
+      # блоки других серверов за этим nginx: вторые миры (delo2.<BASE>) и сайт второго задания (hackathon2.<BASE>).
+      # Папка, а не файл: новый блок виден без пересоздания, по nginx -s reload
+      - ./sites:/etc/nginx/sites:ro
       - nginx-logs:/var/log/miniweb
     ulimits:
       nofile: 65536
@@ -65,7 +68,9 @@ services:
     stop_signal: SIGINT
     restart: unless-stopped
 
-  # Телеграм-бот: те же две функции (ключ, сдача) для участников. Токен — TELEGRAM_BOT_TOKEN в .env (от @BotFather).
+  # Телеграм-бот: ключ и сдача текущего задания. Токен — TELEGRAM_BOT_TOKEN в .env (от @BotFather).
+  # С 20.12 — второе задание «Сметчик»: свои ключи keys/keys-vok.tsv (к оценщику) и сдачи keys/submissions-vok.tsv;
+  # ключи мини-веба (keys/keys.tsv) бот больше не выдаёт.
   # По желанию: docker compose --profile bot up -d. Входящих портов не нужно: бот сам опрашивает Telegram (getUpdates).
   telegram-bot:
     profiles: ["bot"]
@@ -74,7 +79,9 @@ services:
     user: "${UID:-1000}:${GID:-1000}"
     working_dir: /app
     # TELEGRAM_API — свой сервер Bot API (если api.telegram.org с сервера недоступен)
-    command: python deploy/telegram_bot.py --keys /keys/keys.tsv --site ${SCHEME:-https}://${BASE}/ --api ${TELEGRAM_API:-https://api.telegram.org}
+    command: >
+      python deploy/telegram_bot.py --keys /keys/keys-vok.tsv --submissions /keys/submissions-vok.tsv
+      --site ${SCHEME:-https}://${TASK2_HOST:?нужен TASK2_HOST — домен сайта второго задания}/ --api ${TELEGRAM_API:-https://api.telegram.org}
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
     volumes:
@@ -85,9 +92,10 @@ services:
     stop_signal: SIGINT
     restart: unless-stopped
 
-  # Калибровочный оценщик второго задания (HTTP API на 127.0.0.1:9200): «номер задания + ответ → оценка».
+  # Второе задание «Сметчик» (127.0.0.1:9200): сайт задания с архивом и калибровочный оценщик под /api/.
+  # Снаружи — hackathon2.<BASE> через nginx (блок sites/<TASK2_HOST>.conf, его пишет deploy.sh task2).
   # Эталоны — папка ${SCORE_ETALONS} на сервере (<задание>.json, только у организаторов). Лимиты — ["оценщик"] в config.toml.
-  # По желанию: docker compose --profile score up -d. Снаружи — через nginx или ssh -L 9200:127.0.0.1:9200.
+  # Ключи — свои, keys/keys-vok.tsv (выдаёт бот), не ключи мини-веба. Запуск: docker compose --profile score up -d.
   score:
     profiles: ["score"]
     image: python:3.13-slim
@@ -95,12 +103,13 @@ services:
     working_dir: /app
     command: >
       sh -c "pip install -q --no-cache-dir rapidfuzz==4.0.1 &&
-      python deploy/score_server.py --etalons /etalons --keys /keys/keys.tsv --host 127.0.0.1 --port 9200 --logs /logs"
+      python deploy/score_server.py --etalons /etalons --keys /keys/keys-vok.tsv --site /site --host 127.0.0.1 --port 9200 --logs /logs"
     volumes:
       - ./score_server.py:/app/deploy/score_server.py:ro
       - ../задание-2/autoresearch/evaluate.py:/app/задание-2/autoresearch/evaluate.py:ro
       - ../config.toml:/app/config.toml:ro
       - ${SCORE_ETALONS:-./etalons}:/etalons:ro
+      - ./task2-site:/site:ro
       - ./keys:/keys:ro
       - ./logs:/logs
     stop_signal: SIGINT
