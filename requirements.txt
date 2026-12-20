@@ -1,0 +1,8 @@
+pypdfium2==5.15.2
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+pillow==13.0.0
+pytesseract==0.3.13
+rapidocr==3.10.1
+onnxruntime==1.32.0
+rapidfuzz==4.0.1
