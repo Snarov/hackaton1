@@ -21,6 +21,7 @@ HEADER_COLUMNS = {
         "num": ["№ п п", "пп п п", "по п п", "поп п п"],
     },
     "spec": {
+        "pos": ["поз", "позиция"],
         "name": ["наименование и техническая характеристика"],
         "mark": ["тип марка оборудования", "обозначение документа", "опросного листа"],
         "code": ["код продукции", "код оборудования"],
@@ -67,6 +68,18 @@ def stacked_texts(page: Page) -> list[str]:
     return out
 
 
+SHORT_VARIANT = 6  # короткие варианты («поз», «№ п п») сравниваем целиком, иначе ловят что угодно
+
+
+def variant_score(variant: str, text: str) -> float:
+    """Похожесть нормализованного текста на вариант наименования графы, 0..100."""
+    if not text or len(text) < len(variant) * 0.6:
+        return 0.0
+    if len(variant) <= SHORT_VARIANT:
+        return float(fuzz.ratio(variant, text)) if len(text) <= 2 * len(variant) + 2 else 0.0
+    return float(fuzz.partial_ratio(variant, text))
+
+
 def column_hits(texts: list[str], columns: dict[str, list[str]]) -> dict[str, str]:
     """Какие графы найдены среди строк текста: {графа: строка}."""
     hits = {}
@@ -74,7 +87,7 @@ def column_hits(texts: list[str], columns: dict[str, list[str]]) -> dict[str, st
     columns = {c: [header_norm(v) for v in vs] for c, vs in columns.items()}
     for col, variants in columns.items():
         for t in normed:
-            if any(len(t) >= len(v) * 0.6 and fuzz.partial_ratio(v, t) >= FUZZ for v in variants):
+            if any(variant_score(v, t) >= FUZZ for v in variants):
                 hits[col] = t
                 break
     return hits

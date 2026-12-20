@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 
-from .ocr import rapid_engine
+from .ocr import rapid
 
 DPI = 300
 ORIENT_SAMPLES = 30  # сколько самых крупных строк текста проверяем при выборе поворота
@@ -60,12 +60,12 @@ def _rgb(img: np.ndarray) -> np.ndarray:
 
 
 def detect(img: np.ndarray) -> np.ndarray:
-    r = rapid_engine()(_rgb(img), use_cls=False, use_rec=False)
+    r = rapid(img, det=True, cls=False, rec=False)
     return np.zeros((0, 4, 2)) if r.boxes is None else np.asarray(r.boxes, dtype=np.float32)
 
 
 def recognize(crop: np.ndarray) -> tuple[str, float]:
-    r = rapid_engine()(_rgb(crop), use_det=False, use_cls=False, use_rec=True)
+    r = rapid(crop, det=False, cls=False, rec=True)
     if not r.txts:
         return "", 0.0
     return r.txts[0], float(r.scores[0])
@@ -157,7 +157,7 @@ def rotate(img: np.ndarray, deg: float) -> np.ndarray:
 
 
 def ocr_lines(img: np.ndarray) -> list[Line]:
-    r = rapid_engine()(_rgb(img), use_det=True, use_cls=True, use_rec=True)
+    r = rapid(img, det=True, cls=True, rec=True)
     if r.boxes is None:
         return []
     return [Line(np.asarray(b, dtype=np.float32), t, float(s)) for b, t, s in zip(r.boxes, r.txts, r.scores)]

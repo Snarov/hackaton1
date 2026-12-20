@@ -37,11 +37,17 @@ def rapid_engine(rec_model: str = "eslav_PP-OCRv5_rec_mobile.onnx"):
     })
 
 
-def rapid_ocr(img: np.ndarray):
-    """Возвращает [(box(4x2), text, score)]."""
+def rapid(img: np.ndarray, det: bool, cls: bool, rec: bool):
+    """Единственная точка вызова RapidOCR. Флаги передаются всегда: движок запоминает их
+    между вызовами, и без явной передачи результат зависел бы от предыдущего вызова."""
     if img.ndim == 2:
         img = np.stack([img] * 3, axis=-1)
-    r = rapid_engine()(img)
+    return rapid_engine()(img, use_det=det, use_cls=cls, use_rec=rec)
+
+
+def rapid_ocr(img: np.ndarray):
+    """Возвращает [(box(4x2), text, score)]."""
+    r = rapid(img, det=True, cls=True, rec=True)
     if r.boxes is None:
         return []
     return [(np.asarray(b), t, float(s)) for b, t, s in zip(r.boxes, r.txts, r.scores)]
