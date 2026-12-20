@@ -25,3 +25,11 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 - Прогон на выданном документе: … с на Apple M5 Pro (CPU, без GPU).
 - Сеть и LLM: не используются. Документ не покидает машину.
+
+## Проверка
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q                       # тесты; прогон документа — если он лежит в ./документы
+.venv/bin/python tools/local_score.py ответ.json эталон.json -v   # локальная оценка по правилам API
+```
