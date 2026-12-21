@@ -183,12 +183,16 @@ def header_column(engine_lines, edges, head, tops=None):
     с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
     Строка с числом целиком выше сетки таблицы (tops — верхние концы линий граф) — заголовок
     листа, а не строка таблицы: число в ней («Приложение № 3», номер листа) поиск шапки
-    не обрывает, но и слова шапки в ней не ищутся.
+    не обрывает, но и слова шапки в ней не ищутся. В строках выше сетки без числа слово
+    шапки — только запасной ход, если внутри сетки его не нашла ни одна модель: в блоке
+    заголовка бывают «Наименование объекта», «Марка …», но шапка без линий граф — тоже.
     """
+    spare = None
     for lines in engine_lines:
         for line in lines:
+            up = above_table(line, edges, tops)
             if parse_line(line):
-                if above_table(line, edges, tops):
+                if up:
                     continue
                 break
             for t in line:
@@ -197,8 +201,10 @@ def header_column(engine_lines, edges, head, tops=None):
                     x = (t.x0 + t.x1) / 2
                     lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
                     if lo and hi:
-                        return lo[-1], hi[0]
-    return None
+                        if not up:
+                            return lo[-1], hi[0]
+                        spare = spare or (lo[-1], hi[0])
+    return spare
 
 
 def row_bands(img, col):
@@ -762,6 +768,13 @@ def known_share(name):
     return sum(known(w.lower()) for w in words) / len(words) if words else 0.0
 
 
+def page_kind(img, t_pp):
+    """Тип листа по тексту PP-OCR: всему и тексту таблицы — строкам не целиком выше сетки."""
+    fixed, (edges, tops) = fix_text(t_pp), table_grid(img)
+    table = [ln for ln in fixed if not above_table(ln, edges, tops)]
+    return classify(as_text(fixed), as_text(table) if len(table) < len(fixed) else None)
+
+
 def classify(text, table=None):
     """Тип листа: по шапке таблицы, иначе по наименованию документа в основной надписи (ГОСТ 21.101).
 
@@ -969,15 +982,13 @@ def main(pdf_path, out_path):
         # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
         # у Tesseract) и на шумном скане читает шапку лучше; Tesseract — только на листах таблиц
         t_pp = ocr_pp(img)
-        fixed_pp, (edges, tops) = fix_text(t_pp), table_grid(img)
-        table = [ln for ln in fixed_pp if not above_table(ln, edges, tops)]
-        kind = classify(as_text(fixed_pp), as_text(table) if len(table) < len(fixed_pp) else None)
+        kind = page_kind(img, t_pp)
         if t_pp.vertical > 0.5:
             # большая часть строк текста вертикальна: поворот листа по OSD неверен
             # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе).
             # Берётся поворот, после которого текст горизонтален и тип листа определяется
             turns = [(img.rotate(deg, expand=True),) for deg in (90, 270)]
-            turns = [(im, t2, classify(as_text(fix_text(t2)))) for (im,) in turns for t2 in (ocr_pp(im),)]
+            turns = [(im, t2, page_kind(im, t2)) for (im,) in turns for t2 in (ocr_pp(im),)]
             turns = [t for t in turns if t[2] and t[1].vertical < 0.5]
             if turns:
                 img, t_pp, kind = min(turns, key=lambda t: t[1].vertical)
