@@ -1,0 +1,1127 @@
+#!/usr/bin/env python3
+"""100% offline, zero-new-dependency local desktop studio server for Smetchik.
+
+Wraps `solve.py` as an isolated subprocess WITHOUT modifying `solve.py` or `smetchik/*`.
+Binds strictly to `127.0.0.1`, enforces a per-session cryptographic token, DNS-rebinding
+Host check, strict offline CSP, bounded PDF uploads, and pure-stdlib .xlsx / CSV exports.
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+import webbrowser
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+UI_HTML_PATH = Path(__file__).resolve().parent / "studio_ui.html"
+SOLVE_PY = ROOT_DIR / "solve.py"
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_BATCH_UPLOAD_BYTES = 150 * 1024 * 1024
+MAX_BATCH_IMAGES = 200
+MAX_IMAGE_PIXELS = 120_000_000
+MAX_KEPT_JOBS = 12
+JOB_TIMEOUT_SEC = 600
+STALE_TEMP_MAX_AGE_SEC = 24 * 3600
+SUPPORTED_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"})
+
+_PAGE_LINE_RE = re.compile(
+    r"^\[P(\d+)(?:_t(\d+))?\]\s+rot=(\d+)\s+skew=([-\d.]+)\s+(.*)$"
+)
+_DONE_LINE_RE = re.compile(r"^Done in ([\d.]+)s:\s+(\d+) materials,\s+(\d+) works")
+_OVERLAY_RE = re.compile(r"^page_(\d+)(?:_t(\d+))?_(materials|works|ignore)\.png$")
+_CELLS_JSON_RE = re.compile(r"^page_(\d+)(?:_t(\d+))?_(materials|works)_cells\.json$")
+_JOB_ID_RE = re.compile(r"^[a-f0-9]{16}$")
+
+# Import pure-stdlib exporter from same directory
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import xlsx_export  # noqa: E402
+
+
+def _parse_page_event(line: str) -> dict[str, Any] | None:
+    m = _PAGE_LINE_RE.match(line.strip())
+    if not m:
+        return None
+    page_num = int(m.group(1))
+    table_idx = int(m.group(2)) if m.group(2) is not None else 0
+    rot = int(m.group(3))
+    skew = float(m.group(4))
+    tail = m.group(5).strip()
+    kind = "no_table"
+    rows: int | None = None
+    m_cls = re.search(r"->\s+(MATERIALS|WORKS|IGNORE)(?:\s+\((\d+)\s+rows\))?", tail)
+    if m_cls:
+        kind = m_cls.group(1).lower()
+        if m_cls.group(2) is not None:
+            rows = int(m_cls.group(2))
+    return {
+        "page": page_num,
+        "table_index": table_idx,
+        "rot": rot,
+        "skew": skew,
+        "kind": kind,
+        "rows": rows,
+        "detail": tail,
+    }
+
+
+def _scan_overlays(debug_dir: Path) -> list[dict[str, Any]]:
+    if not debug_dir.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for p in sorted(debug_dir.iterdir()):
+        if not p.is_file():
+            continue
+        m = _OVERLAY_RE.match(p.name)
+        if not m:
+            continue
+        out.append(
+            {
+                "file": p.name,
+                "page": int(m.group(1)),
+                "table_index": int(m.group(2)) if m.group(2) is not None else 0,
+                "kind": m.group(3),
+            }
+        )
+    out.sort(key=lambda o: (o["page"], o["table_index"]))
+    return out
+
+
+def _norm_dedup_key(text: str) -> str:
+    return re.sub(r"[^0-9a-zа-яё]+", "", (text or "").lower())
+
+
+def _scan_unresolved_rows(debug_dir: Path, parsed_result: dict[str, Any]) -> list[dict[str, Any]]:
+    """Collect table rows with a valid unit but missing/unreadable qty for manual Studio review."""
+    if not debug_dir.is_dir():
+        return []
+    root_str = str(ROOT_DIR)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from smetchik.parsers import (
+        _clean_text,
+        _is_pos_like,
+        _is_required_materials_header,
+        _is_section_heading_materials,
+        _is_summary_row,
+        _normalize_mark,
+        expand_dual_values,
+        is_column_number_row,
+        is_title_block_row,
+        is_valid_unit,
+        normalize_unit,
+        parse_qty,
+    )
+
+    emitted_items: dict[tuple[str, int], list[tuple[str, str, str]]] = {}
+    for sec in ("materials", "works"):
+        for item in parsed_result.get(sec) or []:
+            try:
+                pg = int(item.get("page", 1))
+            except (TypeError, ValueError):
+                continue
+            epos = str(item.get("pos") or "").strip().rstrip(".)") if sec == "materials" else ""
+            eunit = normalize_unit(str(item.get("unit") or ""))
+            enk = _norm_dedup_key(str(item.get("name") or ""))
+            if enk or epos:
+                emitted_items.setdefault((sec, pg), []).append((epos, eunit, enk))
+
+    files: list[tuple[int, int, Path]] = []
+    for p in debug_dir.iterdir():
+        if not p.is_file():
+            continue
+        m = _CELLS_JSON_RE.match(p.name)
+        if not m:
+            continue
+        pg_num = int(m.group(1))
+        t_idx = int(m.group(2)) if m.group(2) is not None else 0
+        files.append((pg_num, t_idx, p))
+    files.sort(key=lambda item: (item[0], item[1]))
+
+    flat_align = {"has_ink": 1.0, "left_gap": 0.0, "right_gap": 0.0, "center_offset": 0.0}
+    unresolved: list[dict[str, Any]] = []
+
+    for _pg, _tidx, path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        kind = str(data.get("kind") or "")
+        if kind not in ("materials", "works"):
+            continue
+        try:
+            page_num = int(data.get("page", _pg))
+            header_rows = int(data.get("header_rows", 0))
+        except (TypeError, ValueError):
+            continue
+        col_roles = data.get("col_roles") if isinstance(data.get("col_roles"), dict) else {}
+        rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+
+        def _col_idx(key: str, default: int) -> int:
+            val = col_roles.get(key)
+            return int(val) if val is not None else default
+
+        if kind == "materials":
+            i_pos = _col_idx("pos", 0)
+            i_name = _col_idx("name", 1)
+            i_mark = _col_idx("mark", 2)
+            i_unit = _col_idx("unit", 5)
+            i_qty = _col_idx("qty", 6)
+        else:
+            i_pos = _col_idx("num", 0)
+            i_name = _col_idx("name", 1)
+            i_mark = -1
+            i_unit = _col_idx("unit", 2)
+            i_qty = _col_idx("qty", 3)
+
+        def _cell_str(row_cells: list[Any], idx: int) -> str:
+            if 0 <= idx < len(row_cells) and row_cells[idx] is not None:
+                return str(row_cells[idx])
+            return ""
+
+        existing_page_items = emitted_items.get((kind, page_num), [])
+        in_required_materials = False
+        for r_idx, row_cells in enumerate(rows):
+            if r_idx < header_rows or not isinstance(row_cells, list):
+                continue
+            row_strs = [str(c or "") for c in row_cells]
+            if is_title_block_row(row_strs):
+                break
+            if is_column_number_row(row_strs):
+                continue
+            raw_pos = _clean_text(_cell_str(row_cells, i_pos))
+            raw_name = _cell_str(row_cells, i_name)
+            raw_mark = _cell_str(row_cells, i_mark) if i_mark >= 0 else ""
+            raw_unit = _cell_str(row_cells, i_unit).strip()
+            raw_qty = _cell_str(row_cells, i_qty).strip()
+
+            name = _clean_text(raw_name)
+            if kind == "works":
+                if _is_required_materials_header(name):
+                    in_required_materials = True
+                    continue
+                if in_required_materials:
+                    if re.fullmatch(
+                        r"\d+(?:\.\d+)*[а-яёa-z]?",
+                        raw_pos.rstrip(".)"),
+                        flags=re.IGNORECASE,
+                    ):
+                        in_required_materials = False
+                    else:
+                        continue
+            if sum(1 for ch in name if ch.isalpha()) < 3:
+                continue
+            if _is_summary_row(name):
+                continue
+            if any(is_valid_unit(u) and q > 0 for u, q in expand_dual_values(raw_unit, raw_qty)):
+                continue
+            norm_u = normalize_unit(raw_unit)
+            if not is_valid_unit(norm_u):
+                continue
+            qty_val = parse_qty(raw_qty)
+            if qty_val is not None and qty_val > 0:
+                continue
+            if raw_qty and re.fullmatch(r"[-–—−_/\\|.\s]+|0+(?:[.,]0+)?", raw_qty):
+                continue
+            if (
+                kind == "materials"
+                and not _is_pos_like(raw_pos)
+                and not raw_mark.strip()
+                and _is_section_heading_materials(name, raw_pos, flat_align, has_unit_and_qty=False)
+            ):
+                continue
+            nk = _norm_dedup_key(name)
+            if not nk:
+                continue
+            pos_clean = raw_pos.strip().rstrip(".)") if (kind == "materials" and _is_pos_like(raw_pos)) else ""
+            is_dup = any(
+                (pos_clean and pos_clean == epos and norm_u == eunit)
+                or (nk == enk and norm_u == eunit)
+                or ((not pos_clean or pos_clean == epos) and norm_u == eunit and len(nk) >= 12 and nk in enk)
+                for epos, eunit, enk in existing_page_items
+            )
+            if is_dup:
+                continue
+            reason = (
+                f"OCR «{raw_qty[:24]}» — не число"
+                if raw_qty
+                else "Кол-во не читается / пусто"
+            )
+            unresolved.append(
+                {
+                    "section": kind,
+                    "page": page_num,
+                    "pos": pos_clean,
+                    "name": name,
+                    "mark": _normalize_mark(raw_mark) if kind == "materials" else "",
+                    "unit": norm_u,
+                    "raw_qty": raw_qty,
+                    "reason": reason,
+                }
+            )
+    return unresolved
+
+
+def _kill_proc_tree(proc: subprocess.Popen[str] | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        else:
+            proc.terminate()
+            proc.wait(timeout=4)
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def _count_pdf_pages(pdf_path: Path) -> int:
+    root_str = str(ROOT_DIR)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from smetchik.pdf_loader import validate_pdf_file
+
+    return validate_pdf_file(pdf_path)
+
+
+def _sanitize_doc_name(raw_name: str | None, default: str) -> str:
+    decoded = urllib.parse.unquote(raw_name or "")
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", "", decoded).strip()
+    name = Path(cleaned).name.strip() if cleaned else ""
+    if not name or name in (".", ".."):
+        name = default
+    if len(name) > 120:
+        ext = Path(name).suffix
+        if 0 < len(ext) <= 16 and len(ext) < len(name):
+            name = name[: 120 - len(ext)] + ext
+        else:
+            name = name[:120]
+    return name
+
+
+def _is_valid_image_bytes(data: bytes) -> bool:
+    if not data:
+        return False
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            w, h = im.size
+            if w <= 0 or h <= 0 or w * h > MAX_IMAGE_PIXELS:
+                return False
+            im.verify()
+        return True
+    except Exception:
+        return False
+
+
+def _count_input_pages(path: Path) -> int:
+    if path.suffix.lower() in SUPPORTED_IMAGE_EXTS:
+        from PIL import Image
+
+        Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+        with Image.open(path) as im:
+            return int(getattr(im, "n_frames", 1))
+    return _count_pdf_pages(path)
+
+
+def _pack_images_to_pdf(items: list[tuple[str, bytes]], out_pdf: Path) -> int:
+    """Pack one or more uploaded images (EXIF-oriented, alpha flattened) into a temporary PDF."""
+    import pdf_build
+
+    return pdf_build.pack_images_to_pdf(
+        items,
+        out_pdf,
+        max_images=MAX_BATCH_IMAGES,
+        max_pixels=MAX_IMAGE_PIXELS,
+    )
+
+
+def _parse_batch_images_payload(data: bytes) -> list[tuple[str, bytes]]:
+    """Decode binary batch format: >I count, then per item (>H name_len, utf8 name, >I data_len, bytes)."""
+    if len(data) < 4:
+        raise ValueError("Пустой или повреждённый пакет изображений")
+    offset = 0
+    (count,) = struct.unpack_from(">I", data, offset)
+    offset += 4
+    if count < 1 or count > MAX_BATCH_IMAGES:
+        raise ValueError(f"Число изображений должно быть от 1 до {MAX_BATCH_IMAGES}")
+    items: list[tuple[str, bytes]] = []
+    for _ in range(count):
+        if offset + 2 > len(data):
+            raise ValueError("Некорректный заголовок пакета изображений")
+        (name_len,) = struct.unpack_from(">H", data, offset)
+        offset += 2
+        if name_len < 1 or name_len > 512 or offset + name_len + 4 > len(data):
+            raise ValueError("Некорректная длина имени файла в пакете")
+        raw_name = data[offset : offset + name_len].decode("utf-8", errors="strict")
+        offset += name_len
+        safe_name = Path(raw_name).name or "image.png"
+        ext = Path(safe_name).suffix.lower()
+        if ext not in SUPPORTED_IMAGE_EXTS:
+            raise ValueError(f"Неподдерживаемый формат файла: {safe_name}")
+        (img_len,) = struct.unpack_from(">I", data, offset)
+        offset += 4
+        if img_len < 1 or img_len > MAX_UPLOAD_BYTES or offset + img_len > len(data):
+            raise ValueError(f"Повреждённые данные файла: {safe_name}")
+        img_bytes = data[offset : offset + img_len]
+        offset += img_len
+        if not _is_valid_image_bytes(img_bytes):
+            raise ValueError(f"Файл не является корректным изображением: {safe_name}")
+        items.append((safe_name, img_bytes))
+    if offset != len(data):
+        raise ValueError("Лишние байты в конце пакета изображений")
+    return items
+
+
+@dataclass
+class JobState:
+    job_id: str
+    doc_name: str
+    job_dir: Path
+    input_pdf: Path
+    output_json: Path
+    debug_dir: Path
+    total_pages: int = 0
+    status: str = "running"  # running | done | error
+    events: list[dict[str, Any]] = field(default_factory=list)
+    overlays: list[dict[str, Any]] = field(default_factory=list)
+    result: dict[str, Any] = field(default_factory=lambda: {"materials": [], "works": []})
+    unresolved: list[dict[str, Any]] = field(default_factory=list)
+    raw_answer_json: str = ""
+    summary: dict[str, Any] = field(default_factory=dict)
+    elapsed_s: float = 0.0
+    error: str = ""
+    independent_pages: bool = False
+    cancelled: bool = False
+    in_flight_reads: int = 0
+    proc: subprocess.Popen[str] | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+
+class StudioContext:
+    def __init__(self, temp_root: Path, token: str, idle_timeout: int = 60) -> None:
+        self.temp_root = temp_root
+        self.token = token
+        self.idle_timeout = idle_timeout
+        self.jobs: dict[str, JobState] = {}
+        self.lock = threading.Lock()
+        self._run_sem = threading.Semaphore(1)
+        self.client_seen = False
+        self.last_ping = time.monotonic()
+        self.port = 0
+        self.stopping = False
+        self.ui_html = UI_HTML_PATH.read_text(encoding="utf-8")
+
+    def mark_ping(self) -> None:
+        with self.lock:
+            self.client_seen = True
+            self.last_ping = time.monotonic()
+
+    def has_running_job(self) -> bool:
+        with self.lock:
+            return any(j.status == "running" for j in self.jobs.values())
+
+    def get_job(self, job_id: str) -> JobState | None:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def acquire_job_for_read(self, job_id: str) -> JobState | None:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return None
+            job.in_flight_reads += 1
+            return job
+
+    def release_job_read(self, job: JobState) -> None:
+        with self.lock:
+            job.in_flight_reads = max(0, job.in_flight_reads - 1)
+
+    def cancel_job(self, job_id: str) -> bool:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return False
+            with job.lock:
+                if job.status != "running":
+                    return False
+                job.cancelled = True
+                proc = job.proc
+        if proc is not None:
+            _kill_proc_tree(proc)
+        return True
+
+    def _prune_old_jobs_locked(self) -> list[Path]:
+        if len(self.jobs) <= MAX_KEPT_JOBS:
+            return []
+        to_remove: list[Path] = []
+        for jid, job in list(self.jobs.items()):
+            if len(self.jobs) <= MAX_KEPT_JOBS:
+                break
+            if job.status in ("done", "error") and job.in_flight_reads == 0:
+                del self.jobs[jid]
+                to_remove.append(job.job_dir)
+        return to_remove
+
+    def create_job(self, doc_name: str, file_bytes: bytes, input_ext: str = ".pdf") -> JobState:
+        ext = input_ext.lower()
+        if ext != ".pdf" and ext not in SUPPORTED_IMAGE_EXTS:
+            raise ValueError(f"Unsupported input extension: {input_ext}")
+        job_id = secrets.token_hex(8)
+        job_dir = self.temp_root / job_id
+        debug_dir = job_dir / "dbg"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        in_path = job_dir / f"input{ext}"
+        out_json = job_dir / "answer.json"
+        try:
+            in_path.write_bytes(file_bytes)
+            total_pages = _count_input_pages(in_path)
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+        job = JobState(
+            job_id=job_id,
+            doc_name=doc_name,
+            job_dir=job_dir,
+            input_pdf=in_path,
+            output_json=out_json,
+            debug_dir=debug_dir,
+            total_pages=total_pages,
+        )
+        with self.lock:
+            self.jobs[job_id] = job
+            stale_dirs = self._prune_old_jobs_locked()
+        for stale in stale_dirs:
+            shutil.rmtree(stale, ignore_errors=True)
+        t = threading.Thread(target=self._run_job, args=(job,), daemon=True)
+        t.start()
+        return job
+
+    def create_batch_image_job(self, doc_name: str, items: list[tuple[str, bytes]]) -> JobState:
+        job_id = secrets.token_hex(8)
+        job_dir = self.temp_root / job_id
+        debug_dir = job_dir / "dbg"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        in_pdf = job_dir / "input.pdf"
+        out_json = job_dir / "answer.json"
+        try:
+            total_pages = _pack_images_to_pdf(items, in_pdf)
+        except Exception:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
+        job = JobState(
+            job_id=job_id,
+            doc_name=doc_name,
+            job_dir=job_dir,
+            input_pdf=in_pdf,
+            output_json=out_json,
+            debug_dir=debug_dir,
+            total_pages=total_pages,
+            independent_pages=True,
+        )
+        with self.lock:
+            self.jobs[job_id] = job
+            stale_dirs = self._prune_old_jobs_locked()
+        for stale in stale_dirs:
+            shutil.rmtree(stale, ignore_errors=True)
+        t = threading.Thread(target=self._run_job, args=(job,), daemon=True)
+        t.start()
+        return job
+
+    def _run_job(self, job: JobState) -> None:
+        cmd = [
+            sys.executable,
+            "-X",
+            "utf8",
+            "-u",
+            str(SOLVE_PY),
+            str(job.input_pdf),
+            str(job.output_json),
+            "--debug-dir",
+            str(job.debug_dir),
+            "-v",
+        ]
+        if job.independent_pages:
+            cmd.append("--independent-pages")
+        env = os.environ.copy()
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        last_lines: list[str] = []
+        proc: subprocess.Popen[str] | None = None
+        with self._run_sem:
+            with self.lock:
+                stopping_now = self.stopping
+            with job.lock:
+                cancelled_now = job.cancelled
+                if stopping_now or cancelled_now:
+                    job.status = "error"
+                    job.error = "Отменено пользователем" if cancelled_now else "Остановлено"
+                    return
+            t0 = time.perf_counter()
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=str(ROOT_DIR),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+                abort_reason: str | None = None
+                with self.lock:
+                    if self.stopping:
+                        abort_reason = "Остановлено"
+                    else:
+                        with job.lock:
+                            if job.cancelled:
+                                abort_reason = "Отменено пользователем"
+                            else:
+                                job.proc = proc
+                if abort_reason is not None:
+                    _kill_proc_tree(proc)
+                    with job.lock:
+                        job.status = "error"
+                        job.error = abort_reason
+                    return
+                timed_out = False
+
+                def _kill_on_timeout() -> None:
+                    nonlocal timed_out
+                    timed_out = True
+                    _kill_proc_tree(proc)
+
+                watchdog = threading.Timer(JOB_TIMEOUT_SEC, _kill_on_timeout)
+                watchdog.daemon = True
+                watchdog.start()
+                try:
+                    assert proc.stdout is not None
+                    for raw_line in proc.stdout:
+                        line = raw_line.rstrip("\r\n")
+                        if not line:
+                            continue
+                        last_lines.append(line)
+                        if len(last_lines) > 20:
+                            last_lines.pop(0)
+                        ev = _parse_page_event(line)
+                        if ev is not None:
+                            ovs = _scan_overlays(job.debug_dir)
+                            with job.lock:
+                                job.events.append(ev)
+                                job.overlays = ovs
+                        else:
+                            md = _DONE_LINE_RE.match(line.strip())
+                            if md:
+                                with job.lock:
+                                    job.elapsed_s = float(md.group(1))
+                    rc = proc.wait()
+                finally:
+                    watchdog.cancel()
+                with job.lock:
+                    was_cancelled = job.cancelled
+                if was_cancelled:
+                    with job.lock:
+                        job.status = "error"
+                        job.error = "Отменено пользователем"
+                    return
+                if timed_out:
+                    with job.lock:
+                        job.status = "error"
+                        job.error = f"Превышен лимит времени ({JOB_TIMEOUT_SEC} сек)"
+                    return
+                if rc != 0:
+                    err_msg = last_lines[-1] if last_lines else f"solve.py завершился с кодом {rc}"
+                    with job.lock:
+                        job.status = "error"
+                        job.error = err_msg
+                    return
+                raw_json = job.output_json.read_text(encoding="utf-8")
+                parsed = json.loads(raw_json)
+                summary_path = job.debug_dir / "pipeline_summary.json"
+                summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+                try:
+                    unresolved = _scan_unresolved_rows(job.debug_dir, parsed)
+                except Exception as exc:
+                    print(f"Warning: _scan_unresolved_rows failed: {exc}", file=sys.stderr)
+                    unresolved = []
+                ovs_final = _scan_overlays(job.debug_dir)
+                with job.lock:
+                    job.raw_answer_json = raw_json
+                    job.result = parsed
+                    job.unresolved = unresolved
+                    job.summary = summary
+                    job.overlays = ovs_final
+                    if job.elapsed_s <= 0:
+                        job.elapsed_s = round(time.perf_counter() - t0, 2)
+                    job.status = "done"
+            except Exception as exc:
+                with job.lock:
+                    job.status = "error"
+                    job.error = str(exc)
+            finally:
+                if proc is not None and proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except OSError:
+                        pass
+
+    def shutdown_all(self) -> None:
+        with self.lock:
+            if self.stopping:
+                return
+            self.stopping = True
+            procs = [j.proc for j in self.jobs.values() if j.proc is not None]
+        for p in procs:
+            _kill_proc_tree(p)
+        for _ in range(10):
+            try:
+                if self.temp_root.exists():
+                    shutil.rmtree(self.temp_root, ignore_errors=False)
+                break
+            except OSError:
+                time.sleep(0.15)
+        if self.temp_root.exists():
+            shutil.rmtree(self.temp_root, ignore_errors=True)
+
+
+def _make_handler(ctx: StudioContext) -> type[BaseHTTPRequestHandler]:
+    class StudioHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 30
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return  # keep console clean
+
+        def _valid_host(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            allowed = {
+                f"127.0.0.1:{ctx.port}",
+                f"localhost:{ctx.port}",
+            }
+            return host in allowed
+
+        def _check_header_token(self) -> bool:
+            tok = self.headers.get("X-Studio-Token") or ""
+            return hmac.compare_digest(tok, ctx.token)
+
+        def _check_query_token(self, query: str) -> bool:
+            qs = urllib.parse.parse_qs(query)
+            tok = (qs.get("token") or [""])[0]
+            return hmac.compare_digest(tok, ctx.token)
+
+        def _send_json(self, code: int, obj: dict[str, Any]) -> None:
+            data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_bytes(self, code: int, data: bytes, ctype: str, download_name: str | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if download_name:
+                safe_ascii = re.sub(r"[^A-Za-z0-9._\-]", "_", download_name)
+                encoded = urllib.parse.quote(download_name)
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{safe_ascii}"; filename*=UTF-8\'\'{encoded}',
+                )
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if not self._valid_host():
+                self._send_json(403, {"error": "Invalid Host header"})
+                return
+            parsed = urllib.parse.urlsplit(self.path)
+            path = parsed.path
+
+            if path == "/":
+                if not self._check_query_token(parsed.query):
+                    self._send_json(403, {"error": "Invalid or missing session token"})
+                    return
+                ctx.mark_ping()
+                nonce = secrets.token_urlsafe(16)
+                tok_script = f'<script nonce="{nonce}">window.__STUDIO_TOKEN__ = {json.dumps(ctx.token)};</script></head>'
+                html = (
+                    ctx.ui_html
+                    .replace("<script>", f'<script nonce="{nonce}">', 1)
+                    .replace("</head>", tok_script, 1)
+                    .encode("utf-8")
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header(
+                    "Content-Security-Policy",
+                    f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; "
+                    "base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+                )
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path.startswith("/api/jobs/") and path.endswith("/status"):
+                if not self._check_header_token():
+                    self._send_json(403, {"error": "Forbidden"})
+                    return
+                ctx.mark_ping()
+                parts = path.split("/")
+                if len(parts) != 5 or not _JOB_ID_RE.match(parts[3]):
+                    self._send_json(400, {"error": "Invalid job id"})
+                    return
+                job = ctx.get_job(parts[3])
+                if job is None:
+                    self._send_json(404, {"error": "Job not found"})
+                    return
+                with job.lock:
+                    resp = {
+                        "job_id": job.job_id,
+                        "doc_name": job.doc_name,
+                        "total_pages": job.total_pages,
+                        "status": job.status,
+                        "events": list(job.events),
+                        "overlays": list(job.overlays),
+                        "result": job.result,
+                        "unresolved": list(job.unresolved),
+                        "raw_answer_json": job.raw_answer_json,
+                        "summary": job.summary,
+                        "elapsed_s": job.elapsed_s,
+                        "error": job.error,
+                    }
+                self._send_json(200, resp)
+                return
+
+            if path.startswith("/artifacts/"):
+                if not (self._check_header_token() or self._check_query_token(parsed.query)):
+                    self._send_json(403, {"error": "Forbidden"})
+                    return
+                parts = path.split("/")
+                if len(parts) != 4:
+                    self._send_json(400, {"error": "Invalid artifact path"})
+                    return
+                job_id, fname = parts[2], urllib.parse.unquote(parts[3])
+                if not _JOB_ID_RE.match(job_id) or not _OVERLAY_RE.match(fname):
+                    self._send_json(400, {"error": "Invalid artifact name"})
+                    return
+                job = ctx.acquire_job_for_read(job_id)
+                if job is None:
+                    self._send_json(404, {"error": "Job not found"})
+                    return
+                try:
+                    dbg_root = job.debug_dir.resolve()
+                    target = (dbg_root / fname).resolve()
+                    if not target.is_relative_to(dbg_root) or not target.is_file():
+                        self._send_json(404, {"error": "Artifact not found"})
+                        return
+                    img_bytes = target.read_bytes()
+                finally:
+                    ctx.release_job_read(job)
+                self._send_bytes(200, img_bytes, "image/png")
+                return
+
+            self._send_json(404, {"error": "Not found"})
+
+        def _read_body(self, max_bytes: int) -> bytes | None:
+            if (self.headers.get("Transfer-Encoding") or "").strip():
+                self.close_connection = True
+                self._send_json(400, {"error": "Transfer-Encoding is not supported; send Content-Length"})
+                return None
+            raw_len = self.headers.get("Content-Length")
+            if raw_len is None:
+                return b""
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._send_json(400, {"error": "Invalid Content-Length"})
+                return None
+            if length < 0:
+                self._send_json(400, {"error": "Invalid Content-Length"})
+                return None
+            if length > max_bytes:
+                self.close_connection = True
+                self._send_json(413, {"error": f"Payload exceeds {max_bytes // (1024 * 1024)} MiB limit"})
+                return None
+            buf = bytearray()
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 1 << 20))
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                remaining -= len(chunk)
+            if remaining > 0:
+                self._send_json(400, {"error": "Truncated request body"})
+                return None
+            return bytes(buf)
+
+        def do_POST(self) -> None:  # noqa: N802
+            if not self._valid_host():
+                self._send_json(403, {"error": "Invalid Host header"})
+                return
+            if not self._check_header_token():
+                self._send_json(403, {"error": "Forbidden"})
+                return
+            ctx.mark_ping()
+            path = urllib.parse.urlsplit(self.path).path
+
+            if path == "/api/ping":
+                self._send_json(200, {"ok": True})
+                return
+
+            if path == "/api/shutdown":
+                self._send_json(200, {"ok": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
+
+            if path.startswith("/api/jobs/") and path.endswith("/cancel"):
+                parts = path.split("/")
+                if len(parts) != 5 or not _JOB_ID_RE.match(parts[3]):
+                    self._send_json(400, {"error": "Invalid job id"})
+                    return
+                ok = ctx.cancel_job(parts[3])
+                self._send_json(200 if ok else 404, {"ok": ok})
+                return
+
+            if path == "/api/upload":
+                data = self._read_body(MAX_UPLOAD_BYTES)
+                if data is None:
+                    return
+                try:
+                    raw_name = self.headers.get("X-File-Name") or "document.pdf"
+                    doc_name = _sanitize_doc_name(raw_name, "document.pdf")
+                    ext = Path(doc_name).suffix.lower() or ".pdf"
+                    if ext == ".pdf":
+                        if not data.startswith(b"%PDF-"):
+                            self._send_json(400, {"error": "Файл не является корректным PDF (нет заголовка %PDF-)"})
+                            return
+                    elif ext in SUPPORTED_IMAGE_EXTS:
+                        if not _is_valid_image_bytes(data):
+                            self._send_json(400, {"error": "Файл не является корректным изображением"})
+                            return
+                    else:
+                        self._send_json(400, {"error": "Поддерживаются только PDF и изображения (.png, .jpg, .webp, .bmp, .tif)"})
+                        return
+                    job = ctx.create_job(doc_name, data, input_ext=ext)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(
+                    200,
+                    {"job_id": job.job_id, "doc_name": job.doc_name, "total_pages": job.total_pages},
+                )
+                return
+
+            if path == "/api/upload-images":
+                data = self._read_body(MAX_BATCH_UPLOAD_BYTES)
+                if data is None:
+                    return
+                try:
+                    items = _parse_batch_images_payload(data)
+                    raw_name = self.headers.get("X-File-Name") or f"Фото ({len(items)} листов)"
+                    doc_name = _sanitize_doc_name(raw_name, f"Фото ({len(items)} листов)")
+                    job = ctx.create_batch_image_job(doc_name, items)
+                except Exception as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(
+                    200,
+                    {"job_id": job.job_id, "doc_name": job.doc_name, "total_pages": job.total_pages},
+                )
+                return
+
+            if path == "/api/export/xlsx":
+                data = self._read_body(20 * 1024 * 1024)
+                if data is None:
+                    return
+                try:
+                    payload = xlsx_export.validate_export_payload(json.loads(data.decode("utf-8")))
+                    xlsx = xlsx_export.build_xlsx_bytes(payload)
+                except Exception as exc:
+                    self._send_json(400, {"error": f"Export error: {exc}"})
+                    return
+                self._send_bytes(
+                    200,
+                    xlsx,
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    download_name="smeta.xlsx",
+                )
+                return
+
+            if path == "/api/export/csv":
+                data = self._read_body(20 * 1024 * 1024)
+                if data is None:
+                    return
+                try:
+                    payload = xlsx_export.validate_export_payload(json.loads(data.decode("utf-8")))
+                    preset = str(payload.get("preset") or "1c_materials")
+                    if preset not in ("1c_materials", "grand_works"):
+                        preset = "1c_materials"
+                    csv_bytes = xlsx_export.build_csv_bytes(payload, preset=preset)
+                except Exception as exc:
+                    self._send_json(400, {"error": f"Export error: {exc}"})
+                    return
+                self._send_bytes(
+                    200,
+                    csv_bytes,
+                    "text/csv; charset=utf-8",
+                    download_name=f"{preset}.csv",
+                )
+                return
+
+            self._send_json(404, {"error": "Not found"})
+
+    return StudioHandler
+
+
+def _find_chromium_app_browser() -> str | None:
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("msedge.exe"),
+        shutil.which("chrome"),
+        shutil.which("chrome.exe"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ]
+    for c in candidates:
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def _launch_app_window(url: str, profile_dir: Path) -> None:
+    exe = _find_chromium_app_browser()
+    if exe:
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(
+            [
+                exe,
+                f"--app={url}",
+                f"--user-data-dir={profile_dir}",
+                "--window-size=1440,900",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    else:
+        webbrowser.open(url)
+
+
+def _sweep_stale_temp_dirs() -> None:
+    try:
+        tmp_base = Path(tempfile.gettempdir())
+        cutoff = time.time() - STALE_TEMP_MAX_AGE_SEC
+        for entry in tmp_base.iterdir():
+            if entry.name.startswith("sm_st_") and not entry.is_symlink() and entry.is_dir():
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Launch Smetchik Studio local offline desktop app.")
+    parser.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=0, help="Port (0 = ephemeral free port)")
+    parser.add_argument("--no-browser", action="store_true", help="Start server without opening a window")
+    parser.add_argument("--idle-timeout", type=int, default=60, help="Auto-shutdown idle seconds (0 disables)")
+    args = parser.parse_args(argv)
+
+    if args.host not in ("127.0.0.1", "localhost"):
+        print("Error: Smetchik Studio refuses to bind to non-loopback addresses.", file=sys.stderr)
+        return 2
+
+    _sweep_stale_temp_dirs()
+    temp_root = Path(tempfile.mkdtemp(prefix="sm_st_"))
+    token = secrets.token_urlsafe(32)
+    ctx = StudioContext(temp_root=temp_root, token=token, idle_timeout=args.idle_timeout)
+    atexit.register(ctx.shutdown_all)
+
+    server = ThreadingHTTPServer((args.host, args.port), _make_handler(ctx))
+    server.daemon_threads = True
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(
+            signal.SIGTERM,
+            lambda _signum, _frame: threading.Thread(target=server.shutdown, daemon=True).start(),
+        )
+    ctx.port = server.server_address[1]
+    url = f"http://{args.host}:{ctx.port}/?token={token}"
+
+    print(f"Smetchik Studio running offline at http://{args.host}:{ctx.port}/", flush=True)
+    if not args.no_browser:
+        _launch_app_window(url, temp_root / "browser_profile")
+    else:
+        print(f"READY_URL={url}", flush=True)
+
+    if args.idle_timeout > 0:
+        def _watchdog() -> None:
+            while not ctx.stopping:
+                time.sleep(3)
+                if ctx.client_seen and not ctx.has_running_job():
+                    if time.monotonic() - ctx.last_ping > args.idle_timeout:
+                        server.shutdown()
+                        break
+
+        threading.Thread(target=_watchdog, daemon=True).start()
+
+    try:
+        server.serve_forever(poll_interval=0.4)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        ctx.shutdown_all()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
