@@ -15,15 +15,34 @@ pytestmark = pytest.mark.skipif(not PDFS, reason="нет документа в .
 
 
 @pytest.fixture(scope="module")
-def answer():
+def document():
     from smetchik.pipeline import public, run
 
-    return public(run(str(PDFS[0])))
+    trace = []
+    return public(run(str(PDFS[0]), trace=trace)), trace
+
+
+@pytest.fixture(scope="module")
+def answer(document):
+    return document[0]
 
 
 def test_same_as_committed_answer(answer):
-    committed = json.loads((ROOT / "answer.json").read_text(encoding="utf-8"))
-    assert answer == committed
+    assert json.dumps(answer, ensure_ascii=False, indent=1).encode() == (ROOT / "answer.json").read_bytes()
+
+
+def test_trace_reproduces_accepted_lines(document):
+    _, trace = document
+    assert any(line["corrections"] for line in trace)
+    for line in trace:
+        raw = line["raw"]
+        end = len(raw)
+        for change in reversed(line["corrections"]):
+            a, b = change["start"], change["end"]
+            assert 0 <= a < b <= end and raw[a:b] == change["original"]
+            raw = raw[:a] + change["replacement"] + raw[b:]
+            end = a
+        assert raw == line["text"]
 
 
 def test_local_score(answer):

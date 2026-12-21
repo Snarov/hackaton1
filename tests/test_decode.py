@@ -1,12 +1,18 @@
 """Чтение по словарю на синтетических вероятностях распознавателя (без OCR) и сверка
 жадного прочтения с RapidOCR на настоящей картинке."""
+import math
+from copy import deepcopy
+from itertools import product
+
 import numpy as np
 import pytest
 
-from smetchik.decode import LETTERS, Lattice, ctc_prob, read_line
+from smetchik.context import settle_ties
+from smetchik.ctc import LETTERS, Lattice, ctc_prob
+from smetchik.decode import read_line, variants
 from smetchik.lexicon import fix_six
 
-CHARS = ["blank"] + list(LETTERS) + list(LETTERS.upper()) + list(" .,-()/0123456789")
+CHARS = ["blank"] + list(LETTERS) + list(LETTERS.upper()) + list(" .,-()/0123456789*;cHx")
 IDX = {c: i for i, c in enumerate(CHARS)}
 
 
@@ -125,6 +131,18 @@ def test_ctc_probability():
     assert ctc_prob(blank, letters, "ав") < 1e-5
 
 
+def test_forward_probability_matches_all_alignments_with_repeats():
+    # Три кадра, два символа и пустой. Суммируем все 27 путей независимо от прямого прохода.
+    frames = np.array([[.2, .5, .3], [.6, .3, .1], [.2, .4, .4]])
+    expected = {}
+    for path in product(range(3), repeat=len(frames)):
+        word = "".join(" аб"[ch] for i, ch in enumerate(path) if ch and (i == 0 or ch != path[i - 1]))
+        expected[word] = expected.get(word, 0.) + math.prod(frames[i, ch] for i, ch in enumerate(path))
+    for word, probability in expected.items():
+        assert ctc_prob(frames[:, 0], frames[:, 1:], word) == pytest.approx(probability)
+    assert ctc_prob(frames[:, 0], frames[:, 1:], "ааа") == 0
+
+
 def test_greedy_reading_matches_rapidocr():
     import cv2
 
@@ -135,3 +153,156 @@ def test_greedy_reading_matches_rapidocr():
     cv2.putText(img, "Cable 4x2.5 mm", (8, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.1, 0, 2)
     r = rapid(img, det=False, cls=False, rec=True)
     assert recognize(img) == (r.txts[0], pytest.approx(float(r.scores[0]), abs=1e-5))
+
+
+def test_adjective_is_not_replaced_by_agreeing_noun():
+    # «литая»/«стальная» — прилагательные: с соседним прилагательным не согласуются никогда,
+    # и существительное-вариант («лития», «спальная») их не заменяет
+    lat = lattice("клиновая литая", alts={11: {"и": 0.3}})
+    assert read_line(lat) == "клиновая литая"
+    lat = lattice("Труба стальная", alts={8: {"п": 0.3}})
+    assert read_line(lat) == "Труба стальная"
+
+
+def test_near_tie_is_settled_by_document():
+    # «труды» и «трубы» модель почти не различает, согласование — тоже; решает документ
+    ties = []
+    text = read_line(lattice("Труды напорные", alts={3: {"б": 0.45}}), ties=ties)
+    assert text == "Труды напорные"
+    tie, = ties
+    assert tie.start == tie.source_start == 0 and tie.word == "Труды" and tie.known
+    choice, = tie.choices
+    assert choice.word == "Трубы" and choice.log_ratio == pytest.approx(math.log(.45 / .55), abs=1e-5)
+    assert settle_ties([text, "Труба стальная"], [ties, []]) == ["Трубы напорные", "Труба стальная"]
+    assert settle_ties([text, "Задвижка"], [ties, []]) == ["Труды напорные", "Задвижка"]
+
+
+def test_valve_seal_code():
+    # «*» на месте курсивной «ж» в обозначении арматуры: модель «ж» видела, «нж» — код по ЦКБА
+    lat = lattice("30с41Н*", {6: {"ж": 0.15, "х": 0.2}})
+    assert lat.text == "30с41Н*"
+    assert read_line(lat, lowercase_only=True) == "30с41нж"
+    assert read_line(lattice("30с41нж"), lowercase_only=True) == "30с41нж"
+    assert read_line(lattice("ГОСТ 10704-91"), lowercase_only=True) == "ГОСТ 10704-91"
+
+
+@pytest.mark.parametrize("text", [
+    "30с41нж, ГОСТ", "30с41нж)", "30с41нж.", "10х20мм,", "10x20м", "12А123АБВ", "25с10мкг",
+])
+def test_valve_does_not_consume_delimiters_or_dimensions(text):
+    lat = lattice(text, {i: {"п": .2} for i, ch in enumerate(text) if ch == "м"})
+    assert read_line(lat, lowercase_only=True) == text
+
+
+def test_valve_recovers_before_punctuation_and_preserves_execution_number():
+    log = []
+    lat = lattice("30c41H*1, ГОСТ", {6: {"ж": .15}})
+    assert read_line(lat, lowercase_only=True, corrections=log) == "30c41нж1, ГОСТ"
+    change, = log
+    assert (change.start, change.end, change.original, change.replacement, change.reason) == (5, 7, "H*", "нж", "valve")
+    assert read_line(lattice("30с41Н*", {6: {"ж": .2, "т": .19}}), lowercase_only=True) == "30с41Н*"
+
+
+@pytest.mark.parametrize("gap", [" - ", ", ", " 15 ", " (", "/"])
+def test_agreement_does_not_cross_separators(gap):
+    text = "горловина" + gap + "сборный"
+    assert read_line(lattice(text, {7: {"к": .2}})) == text
+
+
+def test_agreement_protects_prepositions_and_weak_or_ambiguous_alternatives():
+    text = "Труба стальная для воды"
+    assert read_line(lattice(text, {text.index("для"): {"т": .2}})) == text
+    assert read_line(lattice("стальная зверь", {9: {"д": .01}})) == "стальная зверь"
+    # Две согласованные альтернативы — «дверь» и «тверь».
+    assert read_line(lattice("стальная зверь", {9: {"д": .2, "т": .19}})) == "стальная зверь"
+
+
+def test_frequency_cannot_break_agreement():
+    ties = []
+    text = read_line(lattice("дикий зверь", {6: {"д": .4}}), ties=ties)
+    assert settle_ties([text, "дверь стальная"], [ties, []])[0] == "дикий зверь"
+
+
+def test_repeated_word_after_insertion_uses_its_own_coordinates():
+    raw = "  констукция труды и труды"
+    ties, changes = [], []
+    lat = lattice(raw, {raw.rindex("д"): {"б": .45}}, {raw.index("т"): {"р": .2}})
+    text = read_line(lat, ties=ties, corrections=changes)
+    assert text == "  конструкция труды и труды"
+    out = settle_ties([text, "труба стальная"], [ties, []], corrections=[changes, []])
+    assert out[0] == "  конструкция труды и трубы"
+    assert [c.reason for c in changes] == ["dictionary", "lemma"]
+    assert changes[1].start == raw.rindex("труды")
+    for c in reversed(changes):
+        assert raw[c.start:c.end] == c.original
+        raw = raw[:c.start] + c.replacement + raw[c.end:]
+    assert raw == out[0]
+
+
+def test_document_counts_distinct_other_cells_only():
+    ties = []
+    text = read_line(lattice("труды", {3: {"б": .45}}), ties=ties)
+    texts = [text, "труба трубы", "труды"]
+    assert settle_ties(texts, [ties, [], []])[0] == text
+    assert settle_ties([text, "труба"], [ties, []], groups=[0, 0])[0] == text
+    assert settle_ties([text, "ТРУБА123"], [ties, []])[0] == text
+    assert settle_ties([text, text], [ties, ties])[0] == text
+
+
+def test_unknown_word_requires_repeated_phrase_not_just_frequent_lemma():
+    ties = []
+    text = read_line(lattice("новая стальная далка", {15: {"б": .19, "п": .2}}), ties=ties)
+    assert text == "новая стальная далка"
+    assert len(ties) == 1 and not ties[0].known
+    for context in [["балка", "балка"], ["стальная балка"], ["новая стальная, балка"],
+                    ["новая стальная палка", "новая стальная балка"]]:
+        assert settle_ties([text, *context], [ties] + [[] for _ in context])[0] == text
+    for context in [["новая стальная балка"], ["стальная балка", "стальная балка"]]:
+        log = []
+        out = settle_ties([text, *context], [ties] + [[] for _ in context],
+                          corrections=[log] + [[] for _ in context])
+        assert out[0] == "новая стальная балка"
+        assert log[0].reason == "phrase" and log[0].margin < 0
+
+
+def test_exact_ctc_rescores_beam_shortlist(monkeypatch):
+    # Усечённый луч потерял часть путей для более вероятного слова.
+    monkeypatch.setattr("smetchik.decode.dictionary_beam",
+                        lambda *_: [("палка", .02), ("балка", .001)])
+    lat = lattice("далка", {0: {"б": .2, "п": .02}})
+    first, second = variants(lat, 0, 5, False)
+    assert first.word == "балка" and second.word == "палка"
+    assert first.log_ratio == pytest.approx(math.log(.2 / .78), abs=1e-5)
+    assert read_line(lat) == "балка"
+
+
+def test_weak_single_substitution_in_long_word_and_abbreviated_prefix():
+    assert read_line(lattice("полизтиленовая", {4: {"э": .0015}})) == "полизтиленовая"
+    assert read_line(lattice("Хоз-противопожарный", {1: {"а": .2}})) == "Хоз-противопожарный"
+
+
+def test_pipeline_keeps_line_boundaries_and_limits_context_to_names():
+    from helpers import c, table
+    from smetchik.pipeline import settle_document
+    from smetchik.tables import Reading
+
+    cell = c("труды\nтруды")
+    cell.lines = [("труды", .97), ("труды", .8)]
+    raw = "  труды  "
+    ties = []
+    text = read_line(lattice(raw, {5: {"б": .45}}), ties=ties)
+    cell.readings = [Reading("труды", "труды"), Reading(raw, text, ties)]
+    mark = c("трубы")
+    mark.readings = [Reading("трубы", "трубы")]
+    spec = table("spec", [["1", cell, mark, "м", "1"]])
+    isolated = deepcopy(spec)
+    settle_document([isolated])
+    assert isolated.cells[1][1].text == "труды\nтруды"
+    another = c("труба")
+    another.readings = [Reading("труба", "труба")]
+    settle_document([spec, table("vor", [["1", another, "м", "2"]])])
+    assert cell.text == "труды\nтрубы"
+    assert cell.lines == [("труды", .97), ("трубы", .8)]
+    assert cell.readings[1].corrections[0].start == 2
+    settle_document([spec])
+    assert len(cell.readings[1].corrections) == 1

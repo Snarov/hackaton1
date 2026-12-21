@@ -48,6 +48,7 @@ class _FakeTable:
         self.page = page
         self.xs = xs
         self.ys = ys
+        self.cells = []
 
 
 def _stub(monkeypatch, pages, tables_by_page):

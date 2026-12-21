@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 
-from .decode import Lattice
+from .ctc import Lattice
 from .ocr import rapid, rec_probs
 
 DPI = 300

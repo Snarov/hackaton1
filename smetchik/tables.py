@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from .classify import EXTRA_COLUMNS, HEADER_COLUMNS, header_norm, variant_score
+from .context import Correction, Tie
 from .decode import read_line
 from .ocr import tesseract_digits
 from .pages import Page, read_lattice, recognize
@@ -53,6 +54,15 @@ NUMERIC_CHARS = "0123456789,./-–"
 
 
 @dataclass
+class Reading:
+    """Строка до обрезки пробелов. Все смещения в ней остаются локальными."""
+    raw: str
+    text: str
+    ties: list[Tie] = field(default_factory=list)
+    corrections: list[Correction] = field(default_factory=list)
+
+
+@dataclass
 class Cell:
     text: str = ""
     score: float = 0.0
@@ -61,6 +71,7 @@ class Cell:
     sup: str = ""  # верхний индекс в единице измерения: "2" | "3" | ""
     indent: float = 0.0  # отступ первой строки текста от левой границы ячейки, доля ширины
     struck: list[str] = field(default_factory=list)  # зачёркнутые строки (в text не входят)
+    readings: list[Reading] = field(default_factory=list)  # принятые строки текстовых граф
 
 
 @dataclass
@@ -386,14 +397,18 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
         crop = clean[max(y0 - pad, 0):min(y1 + pad + 1, H), max(x0 - pad, 0):min(x1 + pad + 1, W)]
         crop = cv2.copyMakeBorder(crop, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
         lat = read_lattice(crop)
-        text, score = lat.text, lat.score
+        text, score, reading = lat.text, lat.score, None
         if role in WORD_ROLES:
-            text = read_line(lat, lowercase_only=role in CODE_ROLES, agreement=role not in CODE_ROLES)
+            code = role in CODE_ROLES
+            reading = Reading(lat.text, lat.text)
+            text = read_line(lat, lowercase_only=code, agreement=not code,
+                             ties=reading.ties if role == "name" else None, corrections=reading.corrections)
+            reading.text = text
         if role in NUMERIC_ROLES and not looks_numeric(text):
             alt = tesseract_digits(crop, NUMERIC_CHARS)
             if looks_numeric(alt):
                 text, score = alt, 0.5
-        return band, text.strip(), score
+        return band, text.strip(), score, reading
 
     bands = text_bands(ink, line_h)
     if bands:
@@ -406,13 +421,15 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
             kept = [r for r in split if r[1] and not is_noise(r[1], r[2], role)]
             if kept and np.mean([r[2] for r in kept]) > reads[0][2]:
                 reads = kept
-        for b, text, score in reads:
+        for b, text, score, reading in reads:
             if not text or is_noise(text, score, role):
                 continue
             if role in STRIKE_ROLES and bw is not None and is_struck(bw, b):
                 cell.struck.append(text)  # зачёркнутое значение не используем
                 continue
             cell.lines.append((text, score))
+            if reading is not None:
+                cell.readings.append(reading)
             if role == "unit" and not cell.sup:
                 cell.sup = superscript(clean, ink, b, text)
     cell.text = "\n".join(t for t, _ in cell.lines)
