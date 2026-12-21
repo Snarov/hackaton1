@@ -133,8 +133,7 @@ def column_edges(img):
 
 def table_grid(img):
     """Границы граф таблицы (доли ширины): вертикальные линии длиннее четверти листа,
-    и верх таблицы (доля высоты) — медиана верхних концов этих линий: рамка листа
-    длиннее граф, но линий граф больше. Нет линий — верх None.
+    и верхние концы этих линий (доли высоты) — по линии на границу.
 
     Линии граф таблиц по ГОСТ 21.110 идут через большую часть листа, а линии
     основной надписи (штампа) короче: штамп занимает около 55 мм из 297.
@@ -151,8 +150,20 @@ def table_grid(img):
             groups.append([x])
     rows = [np.where(v[:, g].any(axis=1))[0] for g in groups]
     long = [(g, r) for g, r in zip(groups, rows) if len(r) >= h / 4]
-    top = float(np.median([r.min() for _, r in long])) / h if long else None
-    return [float(np.mean(g)) / w for g, _ in long], top
+    return [float(np.mean(g)) / w for g, _ in long], [float(r.min()) / h for _, r in long]
+
+
+def above_table(line, edges, tops):
+    """Строка текста целиком выше сетки таблицы: у каждого слова ближайшие линии граф слева
+    и справа начинаются ниже слова. Проверка по месту, а не по общему верху таблицы: линии
+    штампа, полосы граф «Инв. № подл.» или второй таблицы начинаются ниже, но слова тела
+    и штампа стоят между своими линиями. Слово без координаты — не выше таблицы."""
+    def over(t):
+        if t.y is None:
+            return False
+        k = bisect.bisect(edges, (t.x0 + t.x1) / 2)
+        return all(top > t.y for top in tops[max(k - 1, 0):k + 1])
+    return bool(tops and line) and all(map(over, line))
 
 
 QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
@@ -161,18 +172,20 @@ NAME_HEAD = re.compile(r"^наимен")  # «Наименование и тех
 UNIT_HEAD = re.compile(r"^ед(?:[.,]|$|ин)")  # «Ед. изм.», «Единица измерения»
 
 
-def header_column(engine_lines, edges, head, top=None):
+def header_column(engine_lines, edges, head, tops=None):
     """Графа по слову шапки в любой модели.
 
     Шапка стоит над телом таблицы, поэтому слово ищется только до первой строки
     с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
-    Строка текста целиком выше таблицы (top — верх сетки) — заголовок листа, а не строка
-    таблицы: число в ней («Приложение № 3», номер листа) поиск шапки не обрывает.
+    Строка с числом целиком выше сетки таблицы (tops — верхние концы линий граф) — заголовок
+    листа, а не строка таблицы: число в ней («Приложение № 3», номер листа) поиск шапки
+    не обрывает, но и слова шапки в ней не ищутся.
     """
-    above = lambda line: top is not None and all(t.y is not None and t.y < top for t in line)
     for lines in engine_lines:
         for line in lines:
-            if parse_line(line) and not above(line):
+            if parse_line(line):
+                if above_table(line, edges, tops):
+                    continue
                 break
             for t in line:
                 if head.match(t.text.lower().translate(LAT2CYR)):
@@ -295,9 +308,9 @@ def page_tables(img, fixed, kind, i, carry=None):
     «Наименование»): на листе-продолжении шапка не повторяется, графы берутся с прежнего
     листа, если бланк тот же. Возвращает строки по моделям и бланк этого листа.
     """
-    edges, top = table_grid(img)
-    cols = [header_column(fixed, edges, QTY_HEAD, top), header_column(fixed, edges, MARK_HEAD, top) if kind == "so" else None,
-            header_column(fixed, edges, NAME_HEAD, top)]
+    edges, tops = table_grid(img)
+    cols = [header_column(fixed, edges, QTY_HEAD, tops), header_column(fixed, edges, MARK_HEAD, tops) if kind == "so" else None,
+            header_column(fixed, edges, NAME_HEAD, tops)]
     if not cols[0] and carry and same_form(edges, carry["widths"]):
         cols = [(edges[j], edges[j + 1]) if j is not None else None for j in carry["cols"]]
     qcol, mcol, ncol = cols
@@ -312,7 +325,7 @@ def page_tables(img, fixed, kind, i, carry=None):
         bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
-        if ucol and header_column(fixed, edges, UNIT_HEAD, top) == ucol:  # графа единиц подтверждена шапкой
+        if ucol and header_column(fixed, edges, UNIT_HEAD, tops) == ucol:  # графа единиц подтверждена шапкой
             fixed = [natural_units(f, ucol, bands) for f in fixed]
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
