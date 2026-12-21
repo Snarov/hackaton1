@@ -10,7 +10,8 @@ from pathlib import Path
 
 import cv2
 
-from .classify import classify_page, classification_scores
+from .adaptive import adaptive_layout, detect_roles, infer_page_type, layout_signature, match_signature
+from .classify import classify_page
 from .columns import column_map, expected_line_count
 from .ocr import create_engine
 from .orientation import choose_orientation
@@ -124,7 +125,40 @@ def _refine_meter_powers(image, tokens: list[Token], layout, unit_column: int, b
     return refined
 
 
-def _process_page_image(original, page_number: int, engine, debug: Path | None) -> tuple[list[dict], list[dict], dict]:
+def _extract_rows(upright, tokens, layout, page_type, engine, page_number, mapping=None):
+    """Shared row extraction over a known column layout: second-pass numeric
+    refinement, superscript units, visual grouping, parsing and assembly.
+    With ``mapping=None`` the fixed roles of the reference form are used."""
+    mapping = mapping or column_map(page_type)
+    horizontal = detect_horizontal_lines(upright, layout.left, layout.right)
+    body_end = estimate_table_bottom(horizontal, upright.shape[0])
+    numeric_tokens = [
+        token for token in tokens
+        if layout.column_index(token.cx) == mapping["qty"] and token.cy < body_end
+    ]
+    replacements = engine.recognize_boxes(upright, numeric_tokens, padding=2)
+    replacement_by_key = {}
+    for token, (text, score) in zip(numeric_tokens, replacements):
+        if text.strip():
+            replacement_by_key[(round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)] = (text, score)
+    if replacement_by_key:
+        enhanced = []
+        for token in tokens:
+            key = (round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)
+            if key in replacement_by_key:
+                text, score = replacement_by_key[key]
+                enhanced.append(replace(token, text=text, score=score))
+            else:
+                enhanced.append(token)
+        tokens = enhanced
+    tokens = _refine_meter_powers(upright, tokens, layout, mapping["unit"], body_end, engine)
+    visual = group_visual_lines(tokens, layout, body_end, horizontal)
+    parsed = parse_lines(visual, layout, page_type, mapping=mapping)
+    rows = assemble_rows(parsed, page_type, page_number)
+    return rows, parsed
+
+
+def _process_page_image(original, page_number: int, engine, debug: Path | None, memory: list | None = None) -> tuple[list[dict], list[dict], dict]:
     """Run the full single-page pipeline.  Pages are independent: table
     continuations are recognized from their own column headers, so no state
     needs to flow between pages and they can be processed in parallel."""
@@ -137,65 +171,71 @@ def _process_page_image(original, page_number: int, engine, debug: Path | None) 
     upright, skew_angle = deskew(oriented)
     if upright is not oriented:
         del oriented
-    # Cheap low-resolution probe first: title sheets and other non-table
-    # pages score far below real table headers and skip the expensive
-    # full-page OCR entirely.  The threshold sits well under the weakest
-    # continuation-table score, so borderline pages still take the full
-    # path and are decided by the high-resolution pass.
-    probe_tokens = engine.classification_probe(upright)
-    probe_spec, probe_vor = classification_scores(probe_tokens)
-    if max(probe_spec, probe_vor) < 340.0:
-        tokens = probe_tokens
-        page_type, spec_score, vor_score = "other", probe_spec, probe_vor
-    else:
-        tokens = engine.ocr_page(upright)
-        page_type, spec_score, vor_score = classify_page(tokens, None)
+    tokens = engine.ocr_page(upright)
+    page_type, spec_score, vor_score = classify_page(tokens, None)
     layout = None
     parsed = []
     rows = []
     materials: list[dict] = []
     works: list[dict] = []
-    if page_type in {"spec", "vor"}:
-        vertical = detect_vertical_lines(upright)
+    vertical = detect_vertical_lines(upright)
+    force_adaptive = os.environ.get("SMETCHIK_FORCE_ADAPTIVE") == "1"
+    if page_type in {"spec", "vor"} and not force_adaptive:
         layout = select_layout(vertical, expected_line_count(page_type))
         if layout is not None:
-            horizontal = detect_horizontal_lines(upright, layout.left, layout.right)
-            body_end = estimate_table_bottom(horizontal, upright.shape[0])
-            mapping = column_map(page_type)
-            # Quantity cells benefit from a high-resolution second pass:
-            # page-level OCR sometimes confuses narrow digits.  Unit cells
-            # are deliberately not overwritten wholesale because the same
-            # crop can destroy the tiny exponent in м²/м³; they get a
-            # targeted superscript refinement below instead.
-            numeric_tokens = [
-                token for token in tokens
-                if layout.column_index(token.cx) == mapping["qty"] and token.cy < body_end
-            ]
-            replacements = engine.recognize_boxes(upright, numeric_tokens, padding=2)
-            replacement_by_key = {}
-            for token, (text, score) in zip(numeric_tokens, replacements):
-                if text.strip():
-                    replacement_by_key[(round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)] = (text, score)
-            if replacement_by_key:
-                enhanced = []
-                for token in tokens:
-                    key = (round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)
-                    if key in replacement_by_key:
-                        text, score = replacement_by_key[key]
-                        enhanced.append(replace(token, text=text, score=score))
-                    else:
-                        enhanced.append(token)
-                tokens = enhanced
-            tokens = _refine_meter_powers(upright, tokens, layout, mapping["unit"], body_end, engine)
-            visual = group_visual_lines(tokens, layout, body_end, horizontal)
-            parsed = parse_lines(visual, layout, page_type)
-            rows = assemble_rows(parsed, page_type, page_number)
-            if page_type == "spec":
-                materials.extend(_json_ready(rows, "spec"))
+            rows, parsed = _extract_rows(upright, tokens, layout, page_type, engine, page_number)
+            if rows:
+                if page_type == "spec":
+                    materials.extend(_json_ready(rows, "spec"))
+                else:
+                    works.extend(_json_ready(rows, "vor"))
             else:
-                works.extend(_json_ready(rows, "vor"))
-        else:
-            page_type = "other"
+                layout = None
+
+    # Adaptive rescue for unfamiliar forms.  The fixed-shape path above either
+    # failed to find the exact reference layout or produced nothing; on pages
+    # classified as non-tables the classification itself may have missed an
+    # unknown header wording.  Roles are read from the header row, so any
+    # ruled form with the same idea can still be parsed.
+    rescue_sig: tuple[float, ...] = ()
+    adaptive_info = None
+    if not rows:
+        rescue = adaptive_layout(vertical)
+        if rescue is not None:
+            rescue_sig = layout_signature(rescue)
+            roles = None
+            inherited = False
+            if memory:
+                for mem_sig, mem_type, mem_mapping in memory:
+                    if match_signature(rescue_sig, mem_sig):
+                        roles = dict(mem_mapping)
+                        page_type = mem_type
+                        inherited = True
+                        break
+            if roles is None:
+                horizontal = detect_horizontal_lines(upright, rescue.left, rescue.right)
+                body_end = estimate_table_bottom(horizontal, upright.shape[0])
+                visual = group_visual_lines(tokens, rescue, body_end, horizontal)
+                roles = detect_roles(visual, rescue)
+                if roles is not None:
+                    if page_type not in {"spec", "vor"}:
+                        page_type = infer_page_type(roles)
+                    elif "mark" in roles and page_type != "spec":
+                        page_type = "spec"
+            if roles is not None:
+                mapping = dict(roles)
+                rows, parsed = _extract_rows(upright, tokens, rescue, page_type, engine, page_number, mapping=mapping)
+                if rows:
+                    layout = rescue
+                    adaptive_info = {"sig": list(rescue_sig), "mapping": mapping, "type": page_type}
+                    if memory is not None and not inherited and not any(match_signature(rescue_sig, entry[0]) for entry in memory):
+                        memory.append((rescue_sig, page_type, dict(mapping)))
+                    if page_type == "spec":
+                        materials.extend(_json_ready(rows, "spec"))
+                    else:
+                        works.extend(_json_ready(rows, "vor"))
+    if page_type in {"spec", "vor"} and not rows:
+        page_type = "other"
     if debug:
         _write_debug_page(debug, page_number, upright, layout, tokens, parsed)
     info = {
@@ -210,6 +250,10 @@ def _process_page_image(original, page_number: int, engine, debug: Path | None) 
         "spec_score": round(spec_score, 1),
         "vor_score": round(vor_score, 1),
     }
+    if rescue_sig:
+        info["rescue_sig"] = list(rescue_sig)
+    if adaptive_info:
+        info["adaptive"] = adaptive_info
     return materials, works, info
 
 
@@ -260,6 +304,31 @@ def process_pdf(pdf_path: str | Path, output_path: str | Path, engine_name: str 
             # imap preserves page order, so the assembled output is identical
             # to the sequential run regardless of completion order.
             results = list(pool.imap(_worker_run, tasks))
+
+    # Document-memory pass.  Continuation pages carry no column headers, so
+    # their column roles cannot be read from them directly; they inherit the
+    # roles cracked on the form's first page whenever the ruling geometry
+    # matches.  The pass runs sequentially in page order — deterministic and
+    # limited to the few pages the parallel pass could not understand.
+    memory: list = []
+    for page_materials, page_works, info in results:
+        adaptive_info = info.get("adaptive")
+        if adaptive_info and (page_materials or page_works):
+            sig = tuple(adaptive_info["sig"])
+            if not any(match_signature(sig, entry[0]) for entry in memory):
+                memory.append((sig, adaptive_info["type"], dict(adaptive_info["mapping"])))
+    if memory:
+        rescue_engine = create_engine(engine_name, project_root, threads=worker_threads)
+        for index, (page_materials, page_works, info) in enumerate(results):
+            if info["rows"] > 0:
+                continue
+            sig = tuple(info.get("rescue_sig") or ())
+            if not sig or not any(match_signature(sig, entry[0]) for entry in memory):
+                continue
+            image = render_page(pdf_path, index, dpi=dpi)
+            new_materials, new_works, new_info = _process_page_image(image, index + 1, rescue_engine, debug, memory=memory)
+            if new_info["rows"] > 0:
+                results[index] = (new_materials, new_works, new_info)
 
     materials: list[dict] = []
     works: list[dict] = []

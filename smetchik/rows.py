@@ -66,8 +66,8 @@ def group_visual_lines(tokens: list[Token], layout: Layout, body_end: float, hor
     return result
 
 
-def parse_lines(visual_lines: list[VisualLine], layout: Layout, page_type: str) -> list[ParsedLine]:
-    mapping = column_map(page_type)
+def parse_lines(visual_lines: list[VisualLine], layout: Layout, page_type: str, mapping: dict[str, int] | None = None) -> list[ParsedLine]:
+    mapping = mapping or column_map(page_type)
     result: list[ParsedLine] = []
     name_col = mapping["name"]
     name_left, name_right = layout.bounds(name_col)
@@ -75,7 +75,7 @@ def parse_lines(visual_lines: list[VisualLine], layout: Layout, page_type: str) 
     for line in visual_lines:
         raw_name = line.cells.get(name_col, "")
         pos, name = strip_leading_pos(raw_name)
-        pos_cell = clean_text(line.cells.get(mapping["pos"], ""))
+        pos_cell = clean_text(line.cells.get(mapping.get("pos", -1), ""))
         if pos_cell and re.fullmatch(r"\d+(?:\.\d+)?", pos_cell):
             pos = pos_cell
         mark = clean_text(line.cells.get(mapping.get("mark", -1), "")) if "mark" in mapping else ""
