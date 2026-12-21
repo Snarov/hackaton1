@@ -29,6 +29,8 @@ def test_fixes_letter_confusions(text, want):
 @pytest.mark.parametrize("text", [
     "Бокс оптический", "без брони", "Разработка грунта бульдозерами", "в трубе", "до 10 м",
     "кабель 2 каб", "диам.25мм", "Обратная засыпка", "Сплайс-кассета", "сигнально-информационная",
+    # опечатка самого документа без признаков подмены — остаётся как в документе
+    "полимерно-песчанного композита",
 ])
 def test_leaves_known_and_unfixable_words(text):
     assert fix_confusions(text) == text
@@ -69,3 +71,24 @@ def test_fewest_swaps_wins(monkeypatch):
 
 def test_clean_name_applies_dictionary():
     assert clean_name(" . Пробод медный сечением бмм2 . . .") == "Провод медный сечением 6мм2"
+
+
+def test_extra_letter_with_swap_in_long_word():
+    assert fix_confusions("из полибинилхлориданого пластика") == "из поливинилхлоридного пластика"
+    assert fix_confusions("Полибинилхлориданого") == "Поливинилхлоридного"
+
+
+def test_extra_letter_only_in_long_words(monkeypatch):
+    import smetchik.lexicon as lx
+
+    known = {"вол", "волна"}
+    monkeypatch.setattr(lx, "is_known", lambda w: w.lower() in known)
+    assert lx.fix_part("болх") == "болх"  # короткое слово: удаление не пробуем
+
+
+def test_extra_letter_ambiguous_is_not_guessed(monkeypatch):
+    import smetchik.lexicon as lx
+
+    known = {"вабвгдежзик", "вабвгдежзиа"}  # «бабвгдежзика» → два слова одной ценой
+    monkeypatch.setattr(lx, "is_known", lambda w: w.lower() in known)
+    assert lx.fix_part("бабвгдежзика") == "бабвгдежзика"
