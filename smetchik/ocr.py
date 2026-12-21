@@ -45,6 +45,24 @@ def rapid(img: np.ndarray, det: bool, cls: bool, rec: bool):
     return rapid_engine()(img, use_det=det, use_cls=cls, use_rec=rec)
 
 
+def rec_probs(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
+    """Распознаватель на одной строке текста: вероятности символов по кадрам (T×V) и алфавит
+    модели (0 — пустой символ CTC). RapidOCR оставляет от них только самый вероятный символ
+    кадра, а нам нужны и вторые варианты — для подбора слова по словарю (см. decode.py).
+    Подготовка изображения та же, что у RapidOCR при det=False, cls=False: жадный разбор
+    этих вероятностей даёт ровно его текст и оценку."""
+    if img.ndim == 2:
+        img = np.stack([img] * 3, axis=-1)
+    eng = rapid_engine()
+    img, _ = eng.preprocess_img(eng.load_img(img))
+    rec = eng._load_rec_model()
+    h, w = img.shape[:2]
+    _, H, W = rec.rec_image_shape
+    norm = rec.resize_norm_img(img, max(W / H, w / h))
+    probs = rec.session(norm[np.newaxis].astype(np.float32))[0]
+    return probs, rec.postprocess_op.character
+
+
 def rapid_ocr(img: np.ndarray):
     """Возвращает [(box(4x2), text, score)]."""
     r = rapid(img, det=True, cls=True, rec=True)

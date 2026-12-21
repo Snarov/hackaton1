@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz
 
-from .lexicon import fix_confusions, fix_missing_letter, fix_word
+from .lexicon import fix_six
 from .tables import Cell, Table, clean_numeric, looks_numeric
 
 # ---------- единицы ----------
@@ -195,20 +195,17 @@ def fix_digits(text: str) -> str:
 
 
 def clean_name(text: str) -> str:
-    t = fix_confusions(fix_twins(" ".join(text.split())))
+    t = fix_six(fix_twins(" ".join(text.split())))
     t = LEAD_JUNK.sub("", t)
     t = TRAIL_JUNK.sub("", t)
     return re.sub(r"(\s*\.\s*){2,}$", "", t).strip()
 
 
-MARK_WORD = re.compile(r"(?<![А-Яа-яЁёA-Za-z\d])[а-яё]{4,}(?![А-Яа-яЁёA-Za-z\d])")
-
 
 def clean_mark(text: str) -> str:
-    """Марка — в основном коды и обозначения: их не трогаем, по словарю правим только
-    обычные слова строчными буквами: подмены и пропущенную букву («альом» → «альбом»)."""
-    t = fix_twins(" ".join(text.split()))
-    return MARK_WORD.sub(lambda m: fix_missing_letter(fix_word(m.group())), t)
+    """Марка — в основном коды и обозначения. Слова строчными уже прочитаны по словарю при
+    распознавании (decode.py), здесь — только латинские двойники и цифры."""
+    return fix_twins(" ".join(text.split()))
 
 
 def has_value(c: Cell) -> bool:

@@ -16,7 +16,8 @@ import numpy as np
 
 from .classify import EXTRA_COLUMNS, HEADER_COLUMNS, header_norm, stacked_texts, variant_score
 from .ocr import tesseract
-from .pages import Page, recognize
+from .decode import read_line
+from .pages import Page, read_lattice, recognize
 
 
 # доли размеров листа и пороги в пикселях при 300 dpi
@@ -39,6 +40,9 @@ SUP_SCALES = (2, 3, 4)
 SUP_EARLY_VOTES = 5  # столько голосов за одну цифру при ни одного за другую — решение принято
 
 NUMERIC_ROLES = {"qty"}
+# графы, где слова читаем по словарю (decode.py); в марке — только слова строчными
+WORD_ROLES = {"name", "mark", "supplier", "note"}
+CODE_ROLES = {"mark"}
 SHORT_ROLES = {"qty", "unit", "num", "pos", "header"}  # графы, где один знак — нормальное значение
 NUMERIC_CHARS = "0123456789,./-–"
 
@@ -359,7 +363,10 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
         pad = 6
         crop = clean[max(y0 - pad, 0):min(y1 + pad + 1, H), max(x0 - pad, 0):min(x1 + pad + 1, W)]
         crop = cv2.copyMakeBorder(crop, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
-        text, score = recognize(crop)
+        lat = read_lattice(crop)
+        text, score = lat.text, lat.score
+        if role in WORD_ROLES:
+            text = read_line(lat, lowercase_only=role in CODE_ROLES, agreement=role not in CODE_ROLES)
         source = "rapid"
         if role in NUMERIC_ROLES and not looks_numeric(text):
             alt = tesseract(crop, lang="eng", psm=7, whitelist=NUMERIC_CHARS)

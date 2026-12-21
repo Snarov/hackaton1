@@ -7,7 +7,8 @@ import cv2
 import numpy as np
 import pypdfium2 as pdfium
 
-from .ocr import rapid
+from .decode import Lattice
+from .ocr import rapid, rec_probs
 
 DPI = 300
 ORIENT_SAMPLES = 12  # сколько самых крупных строк текста проверяем при выборе поворота
@@ -64,11 +65,14 @@ def detect(img: np.ndarray) -> np.ndarray:
     return np.zeros((0, 4, 2)) if r.boxes is None else np.asarray(r.boxes, dtype=np.float32)
 
 
+def read_lattice(crop: np.ndarray) -> Lattice:
+    """Строка текста: вероятности символов и жадное прочтение (текст и оценка — как у RapidOCR)."""
+    return Lattice(*rec_probs(crop))
+
+
 def recognize(crop: np.ndarray) -> tuple[str, float]:
-    r = rapid(crop, det=False, cls=False, rec=True)
-    if not r.txts:
-        return "", 0.0
-    return r.txts[0], float(r.scores[0])
+    lat = read_lattice(crop)
+    return lat.text, lat.score
 
 
 def _box_sides(boxes: np.ndarray):

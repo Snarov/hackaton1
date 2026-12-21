@@ -168,7 +168,7 @@ def test_works_cite_the_row_their_quantity_sits_on():
 def test_materials_read_all_spec_columns():
     cols = ["pos", "name", "mark", "code", "supplier", "unit", "qty", "mass", "note"]
     m = assemble_materials([table("spec", [
-        ["4", "Труда стальная электросварная", "ГОСТ 10704-91", "", "", "м", "11,5", "", "Футляр"],
+        ["4", "Труба стальная электросварная", "ГОСТ 10704-91", "", "", "м", "11,5", "", "Футляр"],
         ["1", "Задвижка клиновая", "", "", "", "шт", "1", "416,0", ""],
         ["", "фланцевая DN 300", "30с41нж", "", "", "", "", "", ""],
     ], page=7, cols=cols)], Report())
@@ -193,7 +193,6 @@ def test_gost_and_letters_in_sizes():
 
 def test_mark_words_and_latin_codes():
     from smetchik.assemble import clean_mark, clean_name
-    assert clean_mark("Т.ПР. 901 - 09 - 1184,альом 1") == "Т.ПР. 901 - 09 - 1184,альбом 1"
     assert clean_mark("ПуГВ-6") == "ПуГВ-6"
     assert clean_name("ПЭ100 315 SОR17 питьевая") == "ПЭ100 315 SOR17 питьевая"  # «О» кириллицей → латиница
     assert clean_name("SDR-ПЭ") == "SDR-ПЭ"
