@@ -4,7 +4,7 @@
 
 **Официальный балл на ВОК — [0,9884](results/score-v2.json).** Оценщик сопоставил 51 из 51 работы и 21 из 22 выданных материалов. [Ответ](answer.json) создан основной командой без ручных правок. На [«Подсветке фасадов»](http://hackathon2.hahaton.cloudpark.site/podsvetka.pdf) теперь находятся таблицы, которые пропускала первая версия. По этому комплекту организаторы не предоставили эталон.
 
-[Сравнение версий и обучение на синтетических PDF](docs/GENERALIZATION.md) · [Шкала подгонки](docs/HARDCODE_AUDIT_GUIDE.md) · [Аудит первой версии](docs/HARDCODE_AUDIT.md)
+[Сравнение версий и обучение на синтетических PDF](docs/GENERALIZATION.md) · [100 оттенков хардкода](docs/HARDCODE_AUDIT_GUIDE.md) · [Аудит первой версии](docs/HARDCODE_AUDIT.md)
 
 **[Схема решения и рассказ на одну минуту](docs/SCHEME.md)** · [Архитектура и решения](ARCHITECTURE.md) · [Алгоритм](SOLUTION.md) · [Исследование](RESEARCH.md) · [План развития](ROADMAP.md)
 
