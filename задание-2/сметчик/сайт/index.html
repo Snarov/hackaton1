@@ -180,7 +180,7 @@ pre .c{color:#9AA0C8}pre .k{color:var(--mint)}
         <li><b>Получите ключ</b> у бота <a href="https://t.me/ai_agents_minsk_hahaton_bot" target="_blank" rel="noopener">@ai_agents_minsk_hahaton_bot</a>, кнопка «Получить ключ». Ключ от первого задания не подойдёт.</li>
         <li><b>Скачайте архив</b> и прочитайте <code>ЗАДАНИЕ.md</code>. Там формат ответа и правила эталона.</li>
         <li><b>Напишите программу.</b> На входе PDF, на выходе <code>answer.json</code>.</li>
-        <li><b>Проверьте ответ</b> через API оценки. До начала конкурса действует лимит: одна оценка в 10 минут на ключ.</li>
+        <li><b>Проверьте ответ</b> через API оценки. Лимита нет: проверять можно сколько угодно.</li>
         <li><b>Сдайте решение.</b> Пришлите боту ссылку на открытый репозиторий GitHub, кнопка «Сдать задание». В репозитории нужны код, <code>README.md</code> с запуском одной командой, <code>SOLUTION.md</code> с пояснением решения и <code>answer.json</code>, вывод программы как есть. Сдавать можно много раз, считается последняя ссылка.</li>
       </ol>
     </section>
@@ -188,7 +188,7 @@ pre .c{color:#9AA0C8}pre .k{color:var(--mint)}
     <section class="block">
       <p class="kick">Как проверить себя</p>
       <h2>API оценки</h2>
-      <p>До начала конкурса действует лимит: одна оценка в 10 минут на ключ. Собираемся очно 21 декабря в 18:00 по минскому времени. Тогда лимит снимем, и проверять можно будет сколько угодно. Запрос с ошибкой 400 или 404 попытку не тратит.</p>
+      <p>Конкурс начался, лимит снят: проверять ответ можно сколько угодно.</p>
 <pre><code><span class="k">POST</span> http://hackathon2.hahaton.cloudpark.site/api/score
 Authorization: Bearer &lt;ключ&gt;
 Content-Type: application/json</code></pre>
@@ -246,9 +246,8 @@ F1        = 2 · 0.804 · 0.725 / (0.804 + 0.725) = 0.763</code></pre>
 <pre><code><span class="k">400</span> {"error": "answer.materials: нужен список строк"}    <span class="c">// неверное тело</span>
 <span class="k">401</span> {"error": "нужен личный ключ: Authorization: Bearer &lt;ключ&gt;"}
 <span class="k">404</span> {"error": "нет задания «2»", "tasks": ["vok"]}
-<span class="k">413</span> {"error": "ответ больше 5000000 байт"}
-<span class="k">429</span> {"error": "лимит оценок, следующая через 9 мин 59 с",
-     "retry_after": 599.3}                              <span class="c">// и заголовок Retry-After</span></code></pre>
+<span class="k">413</span> {"error": "ответ больше 5000000 байт"}</code></pre>
+      <p style="margin:18px 0 0">От потока запросов сервер защищён: на слишком частые запросы он отвечает 429 с заголовком <code>Retry-After</code>. Подождите столько секунд и повторите.</p>
       <p style="margin:18px 0 0">Отправить <code>answer.json</code> через curl:</p>
 <pre><code>jq '{task: "vok", answer: .}' answer.json &gt; запрос.json
 curl -H "Authorization: Bearer <span class="k">&lt;ключ&gt;</span>" -H "Content-Type: application/json" \

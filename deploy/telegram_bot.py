@@ -70,7 +70,7 @@ def give_key(uid: str, keys: Path, site: str) -> str:
     api = site.rstrip("/") + "/api/score"
     return (f"{head}\n<code>{key}</code>\n\n"
             f"Передавайте его в запросе к оценщику:\n<code>Authorization: Bearer {key}</code>\n"
-            f"Оценщик: <code>POST {html.escape(api)}</code> — не чаще одного раза в 10 минут.\n\n"
+            f"Оценщик: <code>POST {html.escape(api)}</code> — проверять можно сколько угодно.\n\n"
             f"Задание и документ: {html.escape(site)}")
 
 

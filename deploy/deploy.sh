@@ -487,7 +487,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
     if keep:
         out.append(line)
 text = "".join(out)
-assert tomllib.loads(text)["оценщик"]["оценок в минуту"] > 0, "у оценщика должен быть лимит"
+assert tomllib.loads(text)["оценщик"]["оценок в минуту"] >= 0, "«оценок в минуту»: число, 0 — без лимита"
 open(sys.argv[2], "w", encoding="utf-8").write(text)
 PY
   tar -C "$st" -cf - . | ssh_ "rm -rf /tmp/task2 && mkdir -p /tmp/task2 && tar -C /tmp/task2 -mxf -"
@@ -532,7 +532,8 @@ fi
 docker compose exec -T nginx nginx -s reload </dev/null
 # stdin у docker compose — /dev/null: иначе он съест остаток этого скрипта (ssh bash -s читает его со stdin)
 # только оценщик и бот: шлюз и nginx не пересоздаются (лимиты и блокировки участников мини-веба остаются)
-docker compose --profile score up -d --no-deps score </dev/null 2>&1 | tail -3
+# --force-recreate: config.toml оценщик читает только при запуске, а смонтированный файл up сам не замечает
+docker compose --profile score up -d --no-deps --force-recreate score </dev/null 2>&1 | tail -3
 if grep -q '^TELEGRAM_BOT_TOKEN=.' .env; then
   docker compose --profile bot up -d --no-deps --force-recreate telegram-bot </dev/null 2>&1 | tail -3
 fi
@@ -570,9 +571,14 @@ task2_verify() {
   local c1 c2
   c1=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" --data '{"task":"vok","answer":{"materials":[],"works":[]}}' "$B/api/score")
   c2=$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" --data '{"task":"vok","answer":{"materials":[],"works":[]}}' "$B/api/score")
-  # первая оценка проходит (или уже потрачена прошлой проверкой меньше 10 минут назад), вторая подряд — всегда 429
-  case $c1 in 200|429) ok "оценка: $c1" ;; *) bad "оценка: ждали 200 или 429, получили $c1" ;; esac
-  expect "вторая оценка подряд — лимит" 429 "$c2"
+  local per_min; per_min=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["оценщик"]["оценок в минуту"])' config.toml)
+  if [ "$per_min" = 0 ]; then   # лимит снят: обе оценки подряд проходят
+    expect "оценка" 200 "$c1"
+    expect "вторая оценка подряд — без лимита" 200 "$c2"
+  else  # первая проходит (или уже потрачена прошлой проверкой недавно), вторая подряд — всегда 429
+    case $c1 in 200|429) ok "оценка: $c1" ;; *) bad "оценка: ждали 200 или 429, получили $c1" ;; esac
+    expect "вторая оценка подряд — лимит" 429 "$c2"
+  fi
   expect "ключ мини-веба в оценщик не пускает" 401 "$(curl_ -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $(smoke_key)" "$B/api/tasks")"
   bk=$(ssh_ bash -s -- "$REMOTE" <<'REMOTE'
 cd "$1/app/deploy"
