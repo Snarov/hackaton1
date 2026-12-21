@@ -31,6 +31,12 @@ CELL_INSET = 4  # отступ от линий внутрь ячейки
 MIN_INK_PX = 40  # меньше чернил — ячейка пустая
 MIN_TEXT_LINE_PX = 10  # строка текста ниже этого — шум
 MIN_COMPONENT_PX = 6  # пятна меньше этого удаляем
+# вертикальный штрих без текста в ячейке: шириной до STREAK_MAX_W px и выше 1,5 строки текста
+# (или половины ячейки, если высота строки не известна); пятнышки рядом — меньше SPECK_PX
+STREAK_MAX_W = 8
+STREAK_MIN_LINES = 1.5
+STREAK_MIN_CELL = 0.5
+SPECK_PX = 3 * MIN_COMPONENT_PX
 HEADER_FUZZ = 80
 SPLIT_LINE_RATIO = 1.6  # полоса выше стольких типовых строк — это несколько слипшихся строк
 SUP_EXTENT = 0.28  # верхний правый выступ (доля высоты строки), при котором есть верхний индекс
@@ -351,11 +357,33 @@ def is_struck(bw: np.ndarray, band: tuple[int, int, int, int]) -> bool:
     return False
 
 
+def only_vertical_streak(ink: np.ndarray, line_h: float) -> bool:
+    """В ячейке только тонкий вертикальный штрих (след сканера, обрывок линии) и пятнышки.
+    Штрих выше строки текста — это не буква: распознаватель читал бы его как «i» или «1»."""
+    n, _, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    strokes = []
+    for x, y, w, h, area in stats[1:]:
+        if w <= STREAK_MAX_W and h >= w:
+            strokes.append((x, y, w, h))
+        elif area >= SPECK_PX:
+            return False  # есть что-то кроме штриха — читаем как обычно
+    if not strokes:
+        return False
+    x0 = min(x for x, _, _, _ in strokes)
+    x1 = max(x + w for x, _, w, _ in strokes)
+    y0 = min(y for _, y, _, _ in strokes)
+    y1 = max(y + h for _, y, _, h in strokes)
+    tall = STREAK_MIN_LINES * line_h if line_h else STREAK_MIN_CELL * ink.shape[0]
+    return x1 - x0 <= STREAK_MAX_W and y1 - y0 >= tall
+
+
 def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: float = 0.0,
               bw: np.ndarray | None = None) -> Cell:
     cell = Cell(ink=int((ink > 0).sum()))
     if cell.ink < MIN_INK_PX:
         return cell
+    if only_vertical_streak(ink, line_h):
+        return Cell()
     H, W = clean.shape
 
     def read_band(band):
