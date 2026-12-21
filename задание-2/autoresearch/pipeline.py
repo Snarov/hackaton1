@@ -813,8 +813,8 @@ def dict_words(lines):
     return sum(known(w) for w in re.findall(r"[а-яё]{3,}", as_text(lines).lower()))
 
 
-def known_share(name):
-    """Доля слов наименования из словаря.
+def name_words(name):
+    """Слова наименования (от трёх кириллических букв) и сколько из них в словаре.
 
     Аббревиатуры капсом («ЗПТ», «ККС») — не слова и не в счёт, если наименование набрано
     в смешанном регистре (целиком капсом пишут и обычные слова). Если остались одни
@@ -823,7 +823,21 @@ def known_share(name):
     words = re.findall(r"[А-Яа-яЁё]{3,}", name)
     if re.search(r"[а-яё]", name):
         words = [w for w in words if not (w.isupper() and len(w) <= 6)] or words
-    return sum(known(w.lower()) for w in words) / len(words) if words else 0.0
+    return len(words), sum(known(w.lower()) for w in words)
+
+
+def known_share(name):
+    """Доля слов наименования из словаря."""
+    n, k = name_words(name)
+    return k / n if n else 0.0
+
+
+def name_score(name):
+    """Насколько чтение наименования похоже на текст: слова из словаря минус слова не из словаря.
+    Обрывок в два слова («Teen иде») целиком «из словаря», но полное наименование с одной
+    ошибкой OCR в слове содержит больше настоящих слов."""
+    n, k = name_words(name)
+    return 2 * k - n
 
 
 def page_kind(img, t_pp):
@@ -972,7 +986,7 @@ def vote(lists, need=2, solo_known=0.75):
         if len(agree) < need and len(by_qty) > 1 and len({digits(q) for q in by_qty}) == 1:
             agree = [r for r in rows if round(r["qty"], 6) == min(by_qty)]  # потерянная запятая: 105 → 10,5
             agree += [r for r in rows if r not in agree]
-        pick = lambda rs: max(rs, key=lambda r: (known_share(r["name"]), len(r["name"])))
+        pick = lambda rs: max(rs, key=lambda r: (name_score(r["name"]), known_share(r["name"]), len(r["name"])))
         src = lambda q: [ENGINES[e] for e, r in g.items() if round(r["qty"], 6) == round(q, 6)]
         marks = [r["mark"] for r in rows if r.get("mark")]
         mark = {"mark": max(marks, key=lambda m: sum(fuzz.ratio(m, o) for o in marks))} if marks else {}
