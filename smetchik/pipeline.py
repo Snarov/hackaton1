@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import csv
 import json
+import multiprocessing as mp
+import os
 import time
 from dataclasses import replace
 from pathlib import Path
 
 import cv2
 
-from .classify import classify_page
+from .classify import classify_page, classification_scores
 from .columns import column_map, expected_line_count
 from .ocr import create_engine
 from .orientation import choose_orientation
 from .preprocess import deskew, neutralize_filled_regions
-from .render import iter_render_pdf
+from .render import iter_render_pdf, page_count, render_page
 from .rows import assemble_rows, group_visual_lines, parse_lines
 from .tables import detect_horizontal_lines, detect_vertical_lines, estimate_table_bottom, select_layout
 from .types import Token
@@ -122,90 +124,150 @@ def _refine_meter_powers(image, tokens: list[Token], layout, unit_column: int, b
     return refined
 
 
-def process_pdf(pdf_path: str | Path, output_path: str | Path, engine_name: str = "rapid", debug_dir: str | Path | None = None, dpi: int = 300) -> dict:
+def _process_page_image(original, page_number: int, engine, debug: Path | None) -> tuple[list[dict], list[dict], dict]:
+    """Run the full single-page pipeline.  Pages are independent: table
+    continuations are recognized from their own column headers, so no state
+    needs to flow between pages and they can be processed in parallel."""
+    page_started = time.perf_counter()
+    clean = neutralize_filled_regions(original)
+    del original
+    oriented, quarter, orientation_scores = choose_orientation(clean, engine)
+    if oriented is not clean:
+        del clean
+    upright, skew_angle = deskew(oriented)
+    if upright is not oriented:
+        del oriented
+    # Cheap low-resolution probe first: title sheets and other non-table
+    # pages score far below real table headers and skip the expensive
+    # full-page OCR entirely.  The threshold sits well under the weakest
+    # continuation-table score, so borderline pages still take the full
+    # path and are decided by the high-resolution pass.
+    probe_tokens = engine.classification_probe(upright)
+    probe_spec, probe_vor = classification_scores(probe_tokens)
+    if max(probe_spec, probe_vor) < 340.0:
+        tokens = probe_tokens
+        page_type, spec_score, vor_score = "other", probe_spec, probe_vor
+    else:
+        tokens = engine.ocr_page(upright)
+        page_type, spec_score, vor_score = classify_page(tokens, None)
+    layout = None
+    parsed = []
+    rows = []
+    materials: list[dict] = []
+    works: list[dict] = []
+    if page_type in {"spec", "vor"}:
+        vertical = detect_vertical_lines(upright)
+        layout = select_layout(vertical, expected_line_count(page_type))
+        if layout is not None:
+            horizontal = detect_horizontal_lines(upright, layout.left, layout.right)
+            body_end = estimate_table_bottom(horizontal, upright.shape[0])
+            mapping = column_map(page_type)
+            # Quantity cells benefit from a high-resolution second pass:
+            # page-level OCR sometimes confuses narrow digits.  Unit cells
+            # are deliberately not overwritten wholesale because the same
+            # crop can destroy the tiny exponent in м²/м³; they get a
+            # targeted superscript refinement below instead.
+            numeric_tokens = [
+                token for token in tokens
+                if layout.column_index(token.cx) == mapping["qty"] and token.cy < body_end
+            ]
+            replacements = engine.recognize_boxes(upright, numeric_tokens, padding=2)
+            replacement_by_key = {}
+            for token, (text, score) in zip(numeric_tokens, replacements):
+                if text.strip():
+                    replacement_by_key[(round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)] = (text, score)
+            if replacement_by_key:
+                enhanced = []
+                for token in tokens:
+                    key = (round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)
+                    if key in replacement_by_key:
+                        text, score = replacement_by_key[key]
+                        enhanced.append(replace(token, text=text, score=score))
+                    else:
+                        enhanced.append(token)
+                tokens = enhanced
+            tokens = _refine_meter_powers(upright, tokens, layout, mapping["unit"], body_end, engine)
+            visual = group_visual_lines(tokens, layout, body_end, horizontal)
+            parsed = parse_lines(visual, layout, page_type)
+            rows = assemble_rows(parsed, page_type, page_number)
+            if page_type == "spec":
+                materials.extend(_json_ready(rows, "spec"))
+            else:
+                works.extend(_json_ready(rows, "vor"))
+        else:
+            page_type = "other"
+    if debug:
+        _write_debug_page(debug, page_number, upright, layout, tokens, parsed)
+    info = {
+        "page": page_number,
+        "type": page_type,
+        "quarter_turn": quarter,
+        "orientation_scores": orientation_scores,
+        "skew": skew_angle,
+        "tokens": len(tokens),
+        "rows": len(rows),
+        "seconds": round(time.perf_counter() - page_started, 3),
+        "spec_score": round(spec_score, 1),
+        "vor_score": round(vor_score, 1),
+    }
+    return materials, works, info
+
+
+_WORKER_ENGINE = None
+
+
+def _worker_init(engine_name: str, project_root: str, threads: int) -> None:
+    global _WORKER_ENGINE
+    _WORKER_ENGINE = create_engine(engine_name, project_root, threads=threads)
+
+
+def _worker_run(args) -> tuple[list[dict], list[dict], dict]:
+    pdf_path, index, dpi, debug_dir = args
+    image = render_page(pdf_path, index, dpi=dpi)
+    debug = Path(debug_dir) if debug_dir else None
+    return _process_page_image(image, index + 1, _WORKER_ENGINE, debug)
+
+
+def process_pdf(pdf_path: str | Path, output_path: str | Path, engine_name: str = "rapid", debug_dir: str | Path | None = None, dpi: int = 300, workers: int = 2) -> dict:
     started = time.perf_counter()
     project_root = Path(__file__).resolve().parents[1]
-    engine = create_engine(engine_name, project_root)
     debug = Path(debug_dir) if debug_dir else None
     if debug:
         debug.mkdir(parents=True, exist_ok=True)
 
+    total_pages = page_count(pdf_path)
+    cores = os.cpu_count() or 4
+    workers = max(1, min(int(workers), total_pages))
+    # Spread available cores without oversubscribing them: each worker gets a
+    # fair share, capped at 4 threads where ONNX scaling saturates anyway.
+    worker_threads = max(1, min(4, cores // workers)) if workers > 1 else 4
+
+    results: list[tuple[list[dict], list[dict], dict]]
+    if workers <= 1:
+        engine = create_engine(engine_name, project_root, threads=worker_threads)
+        results = [
+            _process_page_image(image, number, engine, debug)
+            for number, image in enumerate(iter_render_pdf(pdf_path, dpi=dpi), 1)
+        ]
+    else:
+        tasks = [(str(pdf_path), index, dpi, str(debug) if debug else None) for index in range(total_pages)]
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(
+            processes=workers,
+            initializer=_worker_init,
+            initargs=(engine_name, str(project_root), worker_threads),
+        ) as pool:
+            # imap preserves page order, so the assembled output is identical
+            # to the sequential run regardless of completion order.
+            results = list(pool.imap(_worker_run, tasks))
+
     materials: list[dict] = []
     works: list[dict] = []
     page_infos: list[dict] = []
-    previous_type = None
-
-    for page_number, original in enumerate(iter_render_pdf(pdf_path, dpi=dpi), 1):
-        page_started = time.perf_counter()
-        clean = neutralize_filled_regions(original)
-        del original
-        oriented, quarter, orientation_scores = choose_orientation(clean, engine)
-        if oriented is not clean:
-            del clean
-        upright, skew_angle = deskew(oriented)
-        if upright is not oriented:
-            del oriented
-        tokens = engine.ocr_page(upright)
-        page_type, spec_score, vor_score = classify_page(tokens, previous_type)
-        layout = None
-        parsed = []
-        rows = []
-        if page_type in {"spec", "vor"}:
-            vertical = detect_vertical_lines(upright)
-            layout = select_layout(vertical, expected_line_count(page_type))
-            if layout is not None:
-                horizontal = detect_horizontal_lines(upright, layout.left, layout.right)
-                body_end = estimate_table_bottom(horizontal, upright.shape[0])
-                mapping = column_map(page_type)
-                # Quantity cells benefit from a high-resolution second pass:
-                # page-level OCR sometimes confuses narrow digits.  Unit cells
-                # are deliberately not overwritten wholesale because the same
-                # crop can destroy the tiny exponent in м²/м³; they get a
-                # targeted superscript refinement below instead.
-                numeric_tokens = [
-                    token for token in tokens
-                    if layout.column_index(token.cx) == mapping["qty"] and token.cy < body_end
-                ]
-                replacements = engine.recognize_boxes(upright, numeric_tokens, padding=2)
-                replacement_by_key = {}
-                for token, (text, score) in zip(numeric_tokens, replacements):
-                    if text.strip():
-                        replacement_by_key[(round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)] = (text, score)
-                if replacement_by_key:
-                    enhanced = []
-                    for token in tokens:
-                        key = (round(token.x1, 1), round(token.y1, 1), round(token.x2, 1), round(token.y2, 1), token.text)
-                        if key in replacement_by_key:
-                            text, score = replacement_by_key[key]
-                            enhanced.append(replace(token, text=text, score=score))
-                        else:
-                            enhanced.append(token)
-                    tokens = enhanced
-                tokens = _refine_meter_powers(upright, tokens, layout, mapping["unit"], body_end, engine)
-                visual = group_visual_lines(tokens, layout, body_end, horizontal)
-                parsed = parse_lines(visual, layout, page_type)
-                rows = assemble_rows(parsed, page_type, page_number)
-                if page_type == "spec":
-                    materials.extend(_json_ready(rows, "spec"))
-                else:
-                    works.extend(_json_ready(rows, "vor"))
-                previous_type = page_type
-            else:
-                page_type = "other"
-        if debug:
-            _write_debug_page(debug, page_number, upright, layout, tokens, parsed)
-        page_infos.append({
-            "page": page_number,
-            "type": page_type,
-            "quarter_turn": quarter,
-            "orientation_scores": orientation_scores,
-            "skew": skew_angle,
-            "tokens": len(tokens),
-            "rows": len(rows),
-            "seconds": round(time.perf_counter() - page_started, 3),
-            "spec_score": round(spec_score, 1),
-            "vor_score": round(vor_score, 1),
-        })
+    for page_materials, page_works, info in results:
+        materials.extend(page_materials)
+        works.extend(page_works)
+        page_infos.append(info)
 
     answer = {"materials": materials, "works": works}
     output = Path(output_path)

@@ -27,7 +27,7 @@ def _tokens_from_arrays(boxes, texts, scores) -> list[Token]:
 class RapidEngine:
     name = "rapid"
 
-    def __init__(self, models_dir: str | Path):
+    def __init__(self, models_dir: str | Path, threads: int = 4):
         from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidOCR
 
         root = Path(models_dir).resolve()
@@ -37,7 +37,7 @@ class RapidEngine:
             "Global.text_score": 0.35,
             "Global.log_level": "error",
             "Global.max_side_len": 1800,
-            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+            "EngineConfig.onnxruntime.intra_op_num_threads": threads,
             "EngineConfig.onnxruntime.inter_op_num_threads": 1,
             "Det.engine_type": EngineType.ONNXRUNTIME,
             "Det.ocr_version": OCRVersion.PPOCRV5,
@@ -56,6 +56,12 @@ class RapidEngine:
     def ocr_page(self, image: np.ndarray) -> list[Token]:
         result = self._engine(image)
         return _tokens_from_arrays(result.boxes, result.txts, result.scores)
+
+    def classification_probe(self, image: np.ndarray, max_side: int = 1000) -> list[Token]:
+        scale = max_side / max(image.shape[:2])
+        if scale < 1:
+            image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        return self.ocr_page(image)
 
     def orientation_probe(self, image: np.ndarray) -> list[Token]:
         return self.ocr_page(image)
@@ -116,6 +122,12 @@ class PaddleEngine:
     def orientation_probe(self, image: np.ndarray) -> list[Token]:
         return self.ocr_page(image)
 
+    def classification_probe(self, image: np.ndarray, max_side: int = 1000) -> list[Token]:
+        scale = max_side / max(image.shape[:2])
+        if scale < 1:
+            image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        return self.ocr_page(image)
+
     def recognize_boxes(self, image: np.ndarray, tokens: Iterable[Token], padding: int = 8) -> list[tuple[str, float]]:
         # PaddleOCR does not expose a stable batched recognition-only public API.
         # This optional backend therefore re-runs detection on small crops.
@@ -138,10 +150,10 @@ class PaddleEngine:
         return output
 
 
-def create_engine(name: str, project_root: str | Path):
+def create_engine(name: str, project_root: str | Path, threads: int = 4):
     root = Path(project_root).resolve()
     if name == "rapid":
-        return RapidEngine(root / "models" / "rapidocr")
+        return RapidEngine(root / "models" / "rapidocr", threads=threads)
     if name == "paddle":
         return PaddleEngine(root / "models")
     raise ValueError(f"unknown OCR engine: {name}")

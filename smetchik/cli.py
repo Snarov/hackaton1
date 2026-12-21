@@ -13,13 +13,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--engine", choices=["rapid", "paddle"], default="rapid")
     parser.add_argument("--debug-dir")
     parser.add_argument("--dpi", type=int, default=300)
+    parser.add_argument("--workers", type=int, default=2, help="parallel page processes (default: 2)")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     output = args.output_file or args.output
-    process_pdf(args.input, output, engine_name=args.engine, debug_dir=args.debug_dir, dpi=args.dpi)
+    process_pdf(args.input, output, engine_name=args.engine, debug_dir=args.debug_dir, dpi=args.dpi, workers=args.workers)
     return 0
 
 

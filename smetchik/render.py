@@ -30,3 +30,20 @@ def iter_render_pdf(pdf_path: str | Path, dpi: int = 300, out_dir: str | Path | 
 def render_pdf(pdf_path: str | Path, dpi: int = 300, out_dir: str | Path | None = None) -> list[np.ndarray]:
     """Render every PDF page to a BGR image at a fixed DPI."""
     return list(iter_render_pdf(pdf_path, dpi=dpi, out_dir=out_dir))
+
+
+def render_page(pdf_path: str | Path, index: int, dpi: int = 300) -> np.ndarray:
+    """Render one zero-based page to a BGR image."""
+    with pymupdf.open(pdf_path) as doc:
+        pix = doc[index].get_pixmap(dpi=dpi, alpha=False)
+        arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+        if pix.n == 4:
+            return cv2.cvtColor(arr, cv2.COLOR_RGBA2BGR)
+        if pix.n == 1:
+            return cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+        return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+
+
+def page_count(pdf_path: str | Path) -> int:
+    with pymupdf.open(pdf_path) as doc:
+        return len(doc)
