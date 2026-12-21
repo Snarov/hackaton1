@@ -1,0 +1,19 @@
+{
+  "task": "vok",
+  "score": 0.9884,
+  "materials": {
+    "f1": 0.9767,
+    "precision": 0.9545,
+    "recall": 1.0,
+    "rows": 22,
+    "etalon_rows": 21
+  },
+  "works": {
+    "f1": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "rows": 51,
+    "etalon_rows": 51
+  },
+  "mark_acc": 0.8571
+}
