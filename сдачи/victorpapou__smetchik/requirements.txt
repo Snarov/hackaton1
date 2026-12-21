@@ -1,0 +1,10 @@
+paddleocr==3.8.0
+paddlepaddle==3.3.1
+img2table[paddle]==2.0.0
+rapidocr==3.10.1
+onnxruntime==1.32.0
+pymupdf==2.3
+opencv-python-headless==5.1.0.95
+numpy==2.3.5
+rapidfuzz==4.0.1
+pytest==9.2.0

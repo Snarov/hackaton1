@@ -1,0 +1,13 @@
+.venv/
+.cache/
+out/
+eval/
+models/
+__pycache__/
+*.pyc
+.git/
+.gitignore
+Dockerfile
+README.md
+SOLUTION.md
+answer.json
