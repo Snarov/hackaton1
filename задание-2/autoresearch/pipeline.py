@@ -170,6 +170,10 @@ QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.
 MARK_HEAD = re.compile(r"^(?:тип|марк)")  # «Тип, марка, обозначение документа» (СО по ГОСТ 21.110)
 NAME_HEAD = re.compile(r"^наимен")  # «Наименование и техническая характеристика»
 UNIT_HEAD = re.compile(r"^ед(?:[.,]|$|ин)")  # «Ед. изм.», «Единица измерения»
+# Полное слово шапки: прочитанное с ошибкой в букве («Колмчество» — начало уже не «кол») узнаётся
+# нечётким сравнением с тем же допуском, что шапка в типе листа. Короткие слова («Тип», «Кол.»)
+# так не сравниваются: одна ошибка в них — уже другое слово.
+HEAD_WORDS = {QTY_HEAD: "количество", NAME_HEAD: "наименование", UNIT_HEAD: "единица"}
 
 
 def header_column(engine_lines, edges, head, tops=None):
@@ -188,7 +192,8 @@ def header_column(engine_lines, edges, head, tops=None):
                     continue
                 break
             for t in line:
-                if head.match(t.text.lower().translate(LAT2CYR)):
+                low = t.text.lower().translate(LAT2CYR)
+                if head.match(low) or head in HEAD_WORDS and fuzz.ratio(low.strip(NOISE), HEAD_WORDS[head]) >= 85:
                     x = (t.x0 + t.x1) / 2
                     lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
                     if lo and hi:
