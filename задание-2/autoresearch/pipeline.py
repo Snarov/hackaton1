@@ -104,15 +104,24 @@ def orient(img):
     return img.rotate(deg, expand=True) if deg else img
 
 
-def remove_lines(img):
-    """Убирает длинные горизонтальные и вертикальные линии сетки таблицы."""
+def ink(img):
+    """Чернила листа: адаптивный порог по окрестности 31×31 (неровный фон скана не мешает)."""
+    return cv2.adaptiveThreshold(np.array(img), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+
+
+def remove_lines(img, noisy=None, grow=1):
+    """Убирает длинные горизонтальные и вертикальные линии сетки таблицы.
+
+    noisy — решение о медиане, принятое по исходному листу (для увеличенного листа: точка
+    в 1 px там уже пятно 2×2); grow — во сколько раз лист увеличен: края линий шире.
+    """
     a = np.array(img)
-    bw = cv2.adaptiveThreshold(a, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
+    bw = ink(img)
     h = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (a.shape[1] // 30, 1)))
     v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, a.shape[0] // 30)))
-    lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((3, 3), np.uint8))
+    lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((2 * round(grow) + 1,) * 2, np.uint8))
     text = cv2.bitwise_and(bw, cv2.bitwise_not(lines))
-    if speck_share(bw) > 0.25:
+    if (speck_share(bw) > 0.25) if noisy is None else noisy:
         # скан с крапом: доля точек в 1–2 px среди пятен листа у чистых растров и размытых сканов
         # не выше ~10 %, у сканов с крапом и шумом — от ~30 %; порог — середина зазора. Медиана 3×3
         # убирает точки и оставляет штрихи; на чистом листе не нужна — там она подъедает тонкие знаки
@@ -120,18 +129,22 @@ def remove_lines(img):
     return Image.fromarray(255 - text)
 
 
-# Высота знаков, на которой настроены модели и правила: прописные и строчные с выносными
-# чертёжного шрифта 3,5 мм (ГОСТ 2.304) при 200 dpi — около 20 px
+# Высота знаков, на которой настроены модели и правила: эмпирическая рабочая точка набора
+# настройки — 75-й процентиль высоты пятен 20–23 px при 200 dpi (таблицы шрифтом ~10 пт)
 GLYPH = 20
 
 
-def text_scale(clean):
-    """Во сколько раз увеличить лист для Tesseract: мелкий шрифт (таблица, набранная 7–8 пт или
-    уменьшенная при печати) читается моделью много хуже. Высота знаков — 75-й процентиль высоты
-    связных пятен очищенного листа: строчные без выносных ниже, прописные и с выносными — около
-    него; точки (меньше 4 px), черты (шире трёх высот) и крупные пятна (больше 80 px) не в счёт.
-    Увеличение — только если шрифт мельче хотя бы на четверть: разница в разрешении скана
-    (180 или 250 dpi) ничего не меняет и не трогается. Не больше чем вдвое: время Tesseract."""
+def text_scale(clean, edges, tops):
+    """Во сколько раз увеличить лист для моделей: мелкий шрифт (таблица, набранная 7–8 пт или
+    уменьшенная при печати) читается много хуже. Высота знаков — 75-й процентиль высоты
+    связных пятен очищенного листа внутри сетки таблицы (штамп, поле, чертёж не в счёт):
+    строчные без выносных ниже, прописные и с выносными — около него; точки (меньше 4 px),
+    черты (шире трёх высот) и крупные пятна (больше 80 px) не в счёт. Увеличение — только
+    если знаки ниже 16 px (мельче на пятую часть): мелкие колебания размера не трогаются.
+    Не больше чем вдвое и не больше 25 Мп: время и память Tesseract."""
+    pw, ph = clean.size
+    if len(edges) >= 2:
+        clean = clean.crop((int(edges[0] * pw), int(min(tops) * ph), int(edges[-1] * pw), ph))
     bw = (np.array(clean) < 128).astype(np.uint8)
     _, _, st, _ = cv2.connectedComponentsWithStats(bw, connectivity=8)
     h, w = st[1:, cv2.CC_STAT_HEIGHT], st[1:, cv2.CC_STAT_WIDTH]
@@ -139,7 +152,7 @@ def text_scale(clean):
     if len(h) < 50:
         return 1.0
     k = GLYPH / float(np.percentile(h, 75))
-    return min(k, 2.0) if k >= 1.25 else 1.0
+    return min(k, 2.0, (25e6 / (pw * ph)) ** 0.5) if k >= 1.25 else 1.0
 
 
 def speck_share(bw):
@@ -1019,10 +1032,10 @@ def main(pdf_path, out_path):
         if kind is None:
             continue
         clean = remove_lines(img)
-        k = text_scale(clean)
+        k = text_scale(clean, *table_grid(img))
         if k > 1:  # мелкий шрифт: модели читают увеличенный лист; координаты слов — доли листа
             big = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
-            clean, t_pp = remove_lines(big), ocr_pp(big)
+            clean, t_pp = remove_lines(big, noisy=speck_share(ink(img)) > 0.25, grow=k), ocr_pp(big)
         texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
         per_engine, page_form = page_tables(img, [fix_text(t) for t in texts], kind, i, form)
         if page_form:
