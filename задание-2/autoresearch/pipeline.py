@@ -120,6 +120,28 @@ def remove_lines(img):
     return Image.fromarray(255 - text)
 
 
+# Высота знаков, на которой настроены модели и правила: прописные и строчные с выносными
+# чертёжного шрифта 3,5 мм (ГОСТ 2.304) при 200 dpi — около 20 px
+GLYPH = 20
+
+
+def text_scale(clean):
+    """Во сколько раз увеличить лист для Tesseract: мелкий шрифт (таблица, набранная 7–8 пт или
+    уменьшенная при печати) читается моделью много хуже. Высота знаков — 75-й процентиль высоты
+    связных пятен очищенного листа: строчные без выносных ниже, прописные и с выносными — около
+    него; точки (меньше 4 px), черты (шире трёх высот) и крупные пятна (больше 80 px) не в счёт.
+    Увеличение — только если шрифт мельче хотя бы на четверть: разница в разрешении скана
+    (180 или 250 dpi) ничего не меняет и не трогается. Не больше чем вдвое: время Tesseract."""
+    bw = (np.array(clean) < 128).astype(np.uint8)
+    _, _, st, _ = cv2.connectedComponentsWithStats(bw, connectivity=8)
+    h, w = st[1:, cv2.CC_STAT_HEIGHT], st[1:, cv2.CC_STAT_WIDTH]
+    h = h[(h >= 4) & (h <= 80) & (w <= 3 * h)]
+    if len(h) < 50:
+        return 1.0
+    k = GLYPH / float(np.percentile(h, 75))
+    return min(k, 2.0) if k >= 1.25 else 1.0
+
+
 def speck_share(bw):
     """Доля связных пятен бинарного листа размером 1–2 px."""
     _, _, stats, _ = cv2.connectedComponentsWithStats(bw, connectivity=8)
@@ -197,7 +219,7 @@ def header_column(engine_lines, edges, head, tops=None):
                 break
             for t in line:
                 low = t.text.lower().translate(LAT2CYR)
-                if head.match(low) or head in HEAD_WORDS and fuzz.ratio(low.strip(NOISE), HEAD_WORDS[head]) >= 85:
+                if head.match(low) or (head in HEAD_WORDS and fuzz.ratio(low.strip(NOISE), HEAD_WORDS[head]) >= 85):
                     x = (t.x0 + t.x1) / 2
                     lo, hi = [e for e in edges if e <= x], [e for e in edges if e > x]
                     if lo and hi:
@@ -997,6 +1019,10 @@ def main(pdf_path, out_path):
         if kind is None:
             continue
         clean = remove_lines(img)
+        k = text_scale(clean)
+        if k > 1:  # мелкий шрифт: модели читают увеличенный лист; координаты слов — доли листа
+            big = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
+            clean, t_pp = remove_lines(big), ocr_pp(big)
         texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
         per_engine, page_form = page_tables(img, [fix_text(t) for t in texts], kind, i, form)
         if page_form:
