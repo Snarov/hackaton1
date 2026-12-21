@@ -757,12 +757,18 @@ def known_share(name):
     return sum(known(w.lower()) for w in words) / len(words) if words else 0.0
 
 
-def classify(text):
-    """Тип листа: по шапке таблицы, иначе по наименованию документа в основной надписи (ГОСТ 21.101)."""
+def classify(text, table=None):
+    """Тип листа: по шапке таблицы, иначе по наименованию документа в основной надписи (ГОСТ 21.101).
+
+    Шапка — в начале текста листа или в начале текста таблицы (table — текст без строк выше
+    сетки): блок заголовка над таблицей (объект, заказчик, основание) отодвигает шапку
+    от начала листа.
+    """
     low = text.lower().replace("ё", "е")
-    if has_header(low[:300], "наименование работ"):
+    starts = [low] + ([table.lower().replace("ё", "е")] if table else [])
+    if any(has_header(t[:300], "наименование работ") for t in starts):
         return "vor"
-    if any(has_header(low[:600], k) for k in ("техническая", "поставщик", "опросного", "код продукции")):
+    if any(has_header(t[:600], k) for t in starts for k in ("техническая", "поставщик", "опросного", "код продукции")):
         return "so"
     lines = low.splitlines()
     first = next((k for k, line in enumerate(lines) if is_stamp(line)), len(lines))
@@ -958,7 +964,9 @@ def main(pdf_path, out_path):
         # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
         # у Tesseract) и на шумном скане читает шапку лучше; Tesseract — только на листах таблиц
         t_pp = ocr_pp(img)
-        kind = classify(as_text(fix_text(t_pp)))
+        fixed_pp, (edges, tops) = fix_text(t_pp), table_grid(img)
+        table = [ln for ln in fixed_pp if not above_table(ln, edges, tops)]
+        kind = classify(as_text(fixed_pp), as_text(table) if len(table) < len(fixed_pp) else None)
         if t_pp.vertical > 0.5:
             # большая часть строк текста вертикальна: поворот листа по OSD неверен
             # (PP читает и вертикальный текст, поэтому проверка — и при определённом типе).
