@@ -128,7 +128,13 @@ def speck_share(bw):
 
 
 def column_edges(img):
-    """Границы граф таблицы (доли ширины): вертикальные линии длиннее четверти листа.
+    return table_grid(img)[0]
+
+
+def table_grid(img):
+    """Границы граф таблицы (доли ширины): вертикальные линии длиннее четверти листа,
+    и верх таблицы (доля высоты) — медиана верхних концов этих линий: рамка листа
+    длиннее граф, но линий граф больше. Нет линий — верх None.
 
     Линии граф таблиц по ГОСТ 21.110 идут через большую часть листа, а линии
     основной надписи (штампа) короче: штамп занимает около 55 мм из 297.
@@ -143,7 +149,10 @@ def column_edges(img):
             groups[-1].append(x)
         else:
             groups.append([x])
-    return [float(np.mean(g)) / w for g in groups if v[:, g].any(axis=1).sum() >= h / 4]
+    rows = [np.where(v[:, g].any(axis=1))[0] for g in groups]
+    long = [(g, r) for g, r in zip(groups, rows) if len(r) >= h / 4]
+    top = float(np.median([r.min() for _, r in long])) / h if long else None
+    return [float(np.mean(g)) / w for g, _ in long], top
 
 
 QTY_HEAD = re.compile(r"^кол(?:-|\.|и-|ич)")  # «Кол-во», «Кол.», «Коли-чество», «Количество»
@@ -152,15 +161,18 @@ NAME_HEAD = re.compile(r"^наимен")  # «Наименование и тех
 UNIT_HEAD = re.compile(r"^ед(?:[.,]|$|ин)")  # «Ед. изм.», «Единица измерения»
 
 
-def header_column(engine_lines, edges, head):
+def header_column(engine_lines, edges, head, top=None):
     """Графа по слову шапки в любой модели.
 
     Шапка стоит над телом таблицы, поэтому слово ищется только до первой строки
     с объёмом: «Потребное кол-во» внутри таблицы и «Кол.» в штампе — не шапка.
+    Строка текста целиком выше таблицы (top — верх сетки) — заголовок листа, а не строка
+    таблицы: число в ней («Приложение № 3», номер листа) поиск шапки не обрывает.
     """
+    above = lambda line: top is not None and all(t.y is not None and t.y < top for t in line)
     for lines in engine_lines:
         for line in lines:
-            if parse_line(line):
+            if parse_line(line) and not above(line):
                 break
             for t in line:
                 if head.match(t.text.lower().translate(LAT2CYR)):
@@ -283,9 +295,9 @@ def page_tables(img, fixed, kind, i, carry=None):
     «Наименование»): на листе-продолжении шапка не повторяется, графы берутся с прежнего
     листа, если бланк тот же. Возвращает строки по моделям и бланк этого листа.
     """
-    edges = column_edges(img)
-    cols = [header_column(fixed, edges, QTY_HEAD), header_column(fixed, edges, MARK_HEAD) if kind == "so" else None,
-            header_column(fixed, edges, NAME_HEAD)]
+    edges, top = table_grid(img)
+    cols = [header_column(fixed, edges, QTY_HEAD, top), header_column(fixed, edges, MARK_HEAD, top) if kind == "so" else None,
+            header_column(fixed, edges, NAME_HEAD, top)]
     if not cols[0] and carry and same_form(edges, carry["widths"]):
         cols = [(edges[j], edges[j + 1]) if j is not None else None for j in carry["cols"]]
     qcol, mcol, ncol = cols
@@ -300,7 +312,7 @@ def page_tables(img, fixed, kind, i, carry=None):
         bands, ucol = row_bands(img, qcol), (left[-1], qcol[0]) if left else None
         if bands:
             fixed = [merge_cells(f, bands, ucol, qcol) for f in fixed]
-        if ucol and header_column(fixed, edges, UNIT_HEAD) == ucol:  # графа единиц подтверждена шапкой
+        if ucol and header_column(fixed, edges, UNIT_HEAD, top) == ucol:  # графа единиц подтверждена шапкой
             fixed = [natural_units(f, ucol, bands) for f in fixed]
     per = table_rows(fixed, kind, i, edges, qcol, mcol, ncol if kind == "so" else None)
     if kind == "vor" and qcol and bands and ncol:
