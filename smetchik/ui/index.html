@@ -73,6 +73,7 @@
   tbody tr { cursor: pointer; }
   tbody tr:hover { background: #f7f7f4; }
   tbody tr.sel { background: var(--accent-soft); }
+  td .split { font-size: 12px; color: var(--muted); margin-top: 2px; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   td.pg { color: var(--muted); font-variant-numeric: tabular-nums; width: 1%; white-space: nowrap; }
   td.mark { font-family: var(--mono); font-size: 12px; color: #3e3e3a; }
@@ -232,6 +233,11 @@ function rowsOf() {
   return rows.map((r, i) => ({ r, i })).filter(({ r }) => !q || JSON.stringify(r).toLowerCase().includes(q));
 }
 
+// запись — одна из нескольких, разложенных из двойного значения одной строки документа
+function splitNote(r) {
+  return r._split ? `<div class="split">из одной строки документа: ${esc(r._split)}</div>` : "";
+}
+
 function drawTable() {
   const rows = rowsOf();
   let head, body;
@@ -242,12 +248,12 @@ function drawTable() {
     head = `<th>Лист</th><th>Поз.</th><th>Наименование</th><th>Марка</th><th>Ед.</th><th class="num">Кол-во</th>`
       + extra.map(([, t, c]) => `<th class="${c}">${t}</th>`).join("");
     body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}"><td class="pg">${r.page}</td><td class="pg">${esc(r.pos)}</td>
-      <td>${esc(r.name)}</td><td class="mark">${esc(r.mark)}</td><td class="unit">${esc(r.unit)}</td><td class="num">${fmt(r.qty)}</td>`
+      <td>${esc(r.name)}${splitNote(r)}</td><td class="mark">${esc(r.mark)}</td><td class="unit">${esc(r.unit)}</td><td class="num">${fmt(r.qty)}</td>`
       + extra.map(([f, , c]) => `<td class="${c}">${esc(r[f] || "")}</td>`).join("") + `</tr>`).join("");
   } else if (tab === "works") {
     head = `<th>Лист</th><th>Наименование работы</th><th>Ед.</th><th class="num">Кол-во</th>`;
     body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}"><td class="pg">${r.page}</td>
-      <td>${esc(r.name)}</td><td class="unit">${esc(r.unit)}</td><td class="num">${fmt(r.qty)}</td></tr>`).join("");
+      <td>${esc(r.name)}${splitNote(r)}</td><td class="unit">${esc(r.unit)}</td><td class="num">${fmt(r.qty)}</td></tr>`).join("");
   } else {
     head = `<th>Лист</th><th>Что не прочитано</th><th>Текст</th>`;
     body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}"><td class="pg">${r.page}</td>

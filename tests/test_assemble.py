@@ -196,3 +196,16 @@ def test_mark_words_and_latin_codes():
     assert clean_mark("ПуГВ-6") == "ПуГВ-6"
     assert clean_name("ПЭ100 315 SОR17 питьевая") == "ПЭ100 315 SOR17 питьевая"  # «О» кириллицей → латиница
     assert clean_name("SDR-ПЭ") == "SDR-ПЭ"
+
+
+def test_split_rows_remember_source_value():
+    # «шт./м² 8/2» — две записи; интерфейсу нужно знать, что они из одной строки документа
+    from smetchik.pipeline import public
+
+    w = assemble_works([table("vor", [
+        ["6", "Установка плит 50x50", c("шт./м", sup="2"), "8/2"],
+        ["7", "Устройство основания", "шт./м3", "–/1,5"],
+    ])], Report())
+    assert [(r["unit"], r["qty"], r.get("_split")) for r in w] == [
+        ("шт", 8, "шт/м2 8/2"), ("м2", 2, "шт/м2 8/2"), ("м3", 1.5, None)]
+    assert "_split" not in public({"works": w, "materials": []})["works"][0]

@@ -246,8 +246,9 @@ def cell(table: Table, row: list[Cell], role: str) -> Cell:
 def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: list[str],
          qtys: list[float | None], last_row: int | None = None) -> None:
     """Строка(и) ответа; двойные значения раскладываются по парам «единица — количество».
-    Служебное поле «_rows» — строки таблицы, откуда взята запись (для показа в интерфейсе);
-    в answer.json не попадает."""
+    Служебные поля (для показа в интерфейсе, в answer.json не попадают): «_rows» — строки
+    таблицы, откуда взята запись; «_split» — у записей, разложенных из одного двойного значения,
+    само это значение («шт/м2 8/2»)."""
     if not qtys:
         return
     if len(units) == len(qtys):
@@ -257,6 +258,7 @@ def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: 
     else:
         report.add(page, r, "единицы и количества не сходятся", f"{units} / {qtys}")
         return
+    rows = []
     for u, q in pairs:
         if q is None:
             continue
@@ -266,8 +268,13 @@ def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: 
         if not u or not re.search(r"[а-яёa-z]", u):
             report.add(page, r, "нет единицы", f"{base.get('name', '')} [{u}]")
             continue
-        out.append({"page": page, **base, "unit": u, "qty": as_number(q),
-                    "_rows": [r, r if last_row is None else last_row]})
+        rows.append({"page": page, **base, "unit": u, "qty": as_number(q),
+                     "_rows": [r, r if last_row is None else last_row]})
+    if len(rows) > 1:
+        split = "/".join(units) + " " + "/".join("–" if q is None else f"{q:g}".replace(".", ",") for q in qtys)
+        for row in rows:
+            row["_split"] = split
+    out.extend(rows)
 
 
 # ---------- работы ----------
