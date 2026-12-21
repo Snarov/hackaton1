@@ -61,6 +61,7 @@ def _run_job(jid: str) -> None:
         job.update(status="done", result={
             "materials": full["materials"], "works": full["works"],
             "report": full.get("_report", []), "pages": pages,
+            "checks": (full.get("_crosscheck") or {}).get("checks", []),
         }, answer=public(full), previews=previews)
     except Exception as e:  # показываем ошибку в интерфейсе, сервер продолжает работать
         job.update(status="error", error=f"{type(e).__name__}: {e}")

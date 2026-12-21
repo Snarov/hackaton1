@@ -36,6 +36,8 @@ def test_public_drops_a_row_whose_only_extra_key_is_service():
 
 # ---------- run(): keep (листы и сетки) и progress (ход работы) ----------
 
+EMPTY_CHECK = {"summary": {"differs": 0, "missing": 0, "close": 0, "ok": 0}, "checks": []}
+
 class _FakePage:
     def __init__(self, number, kind, image):
         self.number = number
@@ -61,6 +63,7 @@ def _stub(monkeypatch, pages, tables_by_page):
                         lambda page: tables_by_page.get(page.number))
     monkeypatch.setattr(pipeline, "assemble_materials", lambda tables, report: [])
     monkeypatch.setattr(pipeline, "assemble_works", lambda tables, report: [])
+    monkeypatch.setattr(pipeline, "read_drawing", lambda page: [])
     return img_holder
 
 
@@ -75,7 +78,7 @@ def test_run_gives_the_interface_every_page_image_and_kind(monkeypatch):
     # все листы (включая «не таблицу») — для просмотра; сетки — только у страниц с таблицей
     assert keep["pages"] == {1: (img, "spec"), 2: (img, "other"), 3: (img, "vor")}
     assert keep["tables"] == {1: ([0, 4], [0, 6]), 3: ([0, 4], [0, 6])}
-    assert result == {"materials": [], "works": [], "_report": []}
+    assert result == {"materials": [], "works": [], "_report": [], "_crosscheck": EMPTY_CHECK}
 
 
 def test_run_tables_hold_only_pages_that_have_a_table(monkeypatch):
@@ -100,6 +103,7 @@ def test_run_progress_reports_stage_done_total(monkeypatch):
 
     # первый и последний этапы — рендер и сборка; между ними — по листу и по таблице на каждый
     assert calls[0] == ("Рендер листов", 0, 1)
+    assert not any(s.startswith("Чертёж") for s, _, _ in calls)  # листов без таблицы нет
     assert calls[-1] == ("Сборка ответа", 0, 1)
     assert any(s.startswith("Лист") for s, _, _ in calls)
     assert any(s.startswith("Таблица") for s, _, _ in calls)
@@ -113,4 +117,17 @@ def test_run_works_without_progress_or_keep(monkeypatch):
     img = np.zeros((6, 4), np.uint8)
     pages = [_FakePage(1, "spec", img)]
     _stub(monkeypatch, pages, {1: _FakeTable(1, [0, 4], [0, 6])})
-    assert pipeline.run("документ.pdf") == {"materials": [], "works": [], "_report": []}
+    assert pipeline.run("документ.pdf") == {"materials": [], "works": [], "_report": [], "_crosscheck": EMPTY_CHECK}
+
+
+def test_run_reads_drawings_only_on_pages_without_table(monkeypatch):
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "other", img), _FakePage(2, "vor", img), _FakePage(3, "other", img)]
+    _stub(monkeypatch, pages, {2: _FakeTable(2, [0, 4], [0, 6])})
+    seen = []
+    monkeypatch.setattr(pipeline, "read_drawing", lambda page: seen.append(page.number) or [])
+    calls = []
+    result = pipeline.run("документ.pdf", progress=lambda stage, done, total: calls.append(stage))
+    assert seen == [1, 3]
+    assert [s for s in calls if s.startswith("Чертёж")] == ["Чертёж на листе 1: надписи", "Чертёж на листе 3: надписи"]
+    assert "_crosscheck" in result and pipeline.public(result) == {"materials": [], "works": []}

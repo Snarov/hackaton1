@@ -96,6 +96,19 @@
   .hl { position: absolute; background: var(--hl); outline: 2px solid var(--hl-line); border-radius: 2px;
         pointer-events: none; transition: all .2s; }
   .kind { font-size: 12px; color: var(--muted); padding: 6px 12px; border-top: 1px solid var(--line); }
+  .hl.drawing { background: rgba(180, 86, 28, .14); outline-color: var(--warn); }
+
+  /* сверка */
+  .st { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 99px; white-space: nowrap; }
+  .st.ok { color: var(--ok); background: #eff7f2; }
+  .st.close { color: #8a6d1a; background: #fbf5e3; }
+  .st.differs { color: var(--warn); background: var(--warn-soft); }
+  .st.missing { color: var(--muted); background: #f0efeb; }
+  td.what { max-width: 220px; }
+  td.detail { font-size: 13px; color: #3e3e3a; }
+  td .pages { white-space: nowrap; }
+  td .pages .chip { margin: 0 2px 2px 0; display: inline-block; }
+  .checks-note { font-size: 12px; color: var(--muted); padding: 8px 14px; border-bottom: 1px solid var(--line); }
 
   @media (max-width: 1000px) { #result { grid-template-columns: 1fr; height: auto; }
                                .panel { height: 70vh; } }
@@ -141,7 +154,7 @@
     <div class="panel">
       <div class="viewer-head" id="pages"></div>
       <div class="sheet" id="sheet">
-        <div class="page" id="page"><img id="img" alt=""><div class="hl" id="hl" hidden></div></div>
+        <div class="page" id="page"><img id="img" alt=""><div id="hls"></div></div>
       </div>
       <div class="kind" id="kind"></div>
     </div>
@@ -199,7 +212,8 @@ async function poll() {
   // доля: листы — основная работа (85%), таблицы — остальное
   let frac = 0.02;
   if (/^Лист/.test(s.stage)) frac = 0.05 + 0.8 * (s.done / Math.max(s.total, 1));
-  else if (/^Таблица/.test(s.stage)) frac = 0.85 + 0.13 * (s.done / Math.max(s.total, 1));
+  else if (/^Таблица/.test(s.stage)) frac = 0.85 + 0.07 * (s.done / Math.max(s.total, 1));
+  else if (/^Чертёж/.test(s.stage)) frac = 0.92 + 0.06 * (s.done / Math.max(s.total, 1));
   else if (/^Сборка/.test(s.stage)) frac = 0.99;
   $("p-bar").style.width = (frac * 100).toFixed(1) + "%";
   if (s.elapsed != null) $("p-time").textContent = `${s.elapsed.toFixed(0)} с`;
@@ -230,10 +244,13 @@ function render(s) {
 }
 
 function drawTabs() {
+  const issues = (data.checks || []).filter(c => c.status === "differs" || c.status === "missing").length;
   const t = [["materials", "Материалы", data.materials.length], ["works", "Работы", data.works.length],
-             ["report", "Не прочитано", data.report.length]];
+             ["report", "Не прочитано", data.report.length], ["checks", "Сверка", issues]];
   $("tabs").innerHTML = t.map(([k, label, n]) =>
-    `<button class="tab ${k === tab ? "on" : ""} ${k === "report" && n ? "warn" : ""}" data-k="${k}">${label}<span class="n">${n}</span></button>`).join("");
+    `<button class="tab ${k === tab ? "on" : ""} ${(k === "report" || k === "checks") && n ? "warn" : ""}" data-k="${k}"`
+    + (k === "checks" ? ` title="Расхождения и строки без пары: спецификация ↔ ВОР, чертежи ↔ таблицы"` : "")
+    + `>${label}<span class="n">${n}</span></button>`).join("");
   $("tabs").querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => { tab = b.dataset.k; selected = null; drawTabs(); drawTable(); }));
 }
 
@@ -241,7 +258,8 @@ $("q").addEventListener("input", drawTable);
 
 function rowsOf() {
   const q = $("q").value.trim().toLowerCase();
-  const rows = tab === "report" ? data.report.map(x => ({ ...x, _rows: [x.row, x.row] })) : data[tab];
+  const rows = tab === "report" ? data.report.map(x => ({ ...x, _rows: [x.row, x.row] }))
+             : tab === "checks" ? checksSorted() : data[tab];
   return rows.map((r, i) => ({ r, i })).filter(({ r }) => !q || JSON.stringify(r).toLowerCase().includes(q));
 }
 
@@ -266,44 +284,85 @@ function drawTable() {
     head = `<th>Лист</th><th>Наименование работы</th><th>Ед.</th><th class="num">Кол-во</th>`;
     body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}"><td class="pg">${r.page}</td>
       <td>${esc(r.name)}${splitNote(r)}</td><td class="unit">${esc(r.unit)}</td><td class="num">${fmt(r.qty)}</td></tr>`).join("");
+  } else if (tab === "checks") {
+    head = `<th>Статус</th><th>Что сверяли</th><th>Подробности</th><th>Листы</th>`;
+    body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}">
+      <td><span class="st ${r.status}">${STATUS[r.status]}</span><div class="split">${CHECK_KIND[r.type]}</div></td>
+      <td class="what">${esc(r.title)}</td><td class="detail">${esc(r.detail)}</td>
+      <td><span class="pages">${checkPages(r).map(n => `<span class="chip" data-p="${n}" data-i="${i}">${n}</span>`).join("")}</span></td></tr>`).join("");
   } else {
     head = `<th>Лист</th><th>Что не прочитано</th><th>Текст</th>`;
     body = rows.map(({ r, i }) => `<tr data-i="${i}" class="${selected === i ? "sel" : ""}"><td class="pg">${r.page}</td>
       <td>${esc(r.problem)}</td><td class="mark">${esc(r.text)}</td></tr>`).join("");
   }
-  const empty = tab === "report" ? "Всё прочитано." : "Ничего не найдено.";
+  const empty = tab === "report" ? "Всё прочитано." : tab === "checks" ? "Сверять нечего." : "Ничего не найдено.";
   $("tablewrap").innerHTML = rows.length ? `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`
                                          : `<div class="empty">${empty}</div>`;
+  if (tab === "checks") $("tablewrap").insertAdjacentHTML("afterbegin",
+    `<div class="checks-note">Только отчёт: answer.json по сверке не меняется. Щелчок по строке — лист с надписью или строкой таблицы; номера справа — все листы проверки.</div>`);
   $("tablewrap").querySelectorAll("tbody tr").forEach(tr => tr.addEventListener("click", () => pick(+tr.dataset.i)));
+  $("tablewrap").querySelectorAll("td .pages .chip").forEach(c => c.addEventListener("click", ev => {
+    ev.stopPropagation(); pick(+c.dataset.i, +c.dataset.p); }));
 }
 
-function pick(i) {
+function pick(i, page) {
   selected = i;
+  if (tab === "checks") {
+    const c = checksSorted()[i];
+    const n = page || checkPages(c)[0];
+    drawTable();
+    if (n == null) return;
+    const t = c.table.find(x => x.page === n && x.rows);
+    const boxes = c.drawing.filter(d => d.page === n).map(d => d.box);
+    showPage(n, t ? t.rows : null, boxes);
+    return;
+  }
   const src = tab === "report" ? data.report[i] : data[tab][i];
   const rows = tab === "report" ? [src.row, src.row] : src._rows;
   drawTable();
   showPage(src.page, rows);
 }
 
+// ---------- сверка ----------
+const STATUS = { ok: "сходится", close: "в пределах запаса", differs: "расходится", missing: "нет пары" };
+const STATUS_ORDER = { differs: 0, missing: 1, close: 2, ok: 3 };
+const CHECK_KIND = { "spec-vor": "спецификация ↔ ВОР", "drawing-length": "длина на чертеже",
+  "drawing-total": "сумма длин листа", "drawing-count": "число на чертежах", "drawing-mark": "марка на чертеже",
+  "drawing-only": "только на чертеже" };
+function checksSorted() {
+  return (data.checks || []).map((c, k) => [c, k])
+    .sort((a, b) => STATUS_ORDER[a[0].status] - STATUS_ORDER[b[0].status] || a[1] - b[1]).map(x => x[0]);
+}
+function checkPages(c) {
+  const out = [];
+  c.drawing.forEach(d => out.includes(d.page) || out.push(d.page));
+  c.table.forEach(t => out.includes(t.page) || out.push(t.page));
+  return out;
+}
+
 // ---------- лист и подсветка строки-источника ----------
-function showPage(n, rows) {
+// rows — строки таблицы листа [первая, последняя]; boxes — рамки надписей чертежа [x0, y0, x1, y1]
+function showPage(n, rows, boxes) {
   const p = data.pages.find(x => x.n === n);
   if (!p) return;
   $("pages").querySelectorAll(".chip").forEach(c => c.classList.toggle("on", +c.dataset.n === n));
   if (currentPage !== n) { $("img").src = `/api/jobs/${job}/page/${n}.jpg`; currentPage = n; }
   $("kind").textContent = `Лист ${n}: ${KIND[p.kind]}` + (p.table ? "" : (p.kind === "other" ? "" : " — таблица не найдена"));
-  const hl = $("hl");
-  if (!rows || !p.table) { hl.hidden = true; return; }
-  const { xs, ys } = p.table;
-  const r0 = Math.max(0, rows[0]), r1 = Math.min(ys.length - 2, rows[1]);
-  const box = { x: xs[0], y: ys[r0], w: xs[xs.length - 1] - xs[0], h: ys[r1 + 1] - ys[r0] };
-  Object.assign(hl.style, { left: box.x / p.w * 100 + "%", top: box.y / p.h * 100 + "%",
-                            width: box.w / p.w * 100 + "%", height: box.h / p.h * 100 + "%" });
-  hl.hidden = false;
+  const marks = [];
+  if (rows && p.table) {
+    const { xs, ys } = p.table;
+    const r0 = Math.max(0, rows[0]), r1 = Math.min(ys.length - 2, rows[1]);
+    marks.push({ x: xs[0], y: ys[r0], w: xs[xs.length - 1] - xs[0], h: ys[r1 + 1] - ys[r0], cls: "" });
+  }
+  (boxes || []).forEach(b => marks.push({ x: b[0] - 8, y: b[1] - 8, w: b[2] - b[0] + 16, h: b[3] - b[1] + 16, cls: "drawing" }));
+  $("hls").innerHTML = marks.map(m => `<div class="hl ${m.cls}" style="left:${m.x / p.w * 100}%;top:${m.y / p.h * 100}%;`
+    + `width:${m.w / p.w * 100}%;height:${m.h / p.h * 100}%"></div>`).join("");
+  if (!marks.length) return;
+  const top = Math.min(...marks.map(m => m.y)), left = Math.min(...marks.map(m => m.x));
   const scrollTo = () => {
     const sheet = $("sheet"), img = $("img");
-    const y = box.y / p.h * img.clientHeight;
-    sheet.scrollTo({ top: Math.max(0, y - sheet.clientHeight / 3), behavior: "smooth" });
+    const y = top / p.h * img.clientHeight, x = left / p.w * img.clientWidth;
+    sheet.scrollTo({ top: Math.max(0, y - sheet.clientHeight / 3), left: Math.max(0, x - sheet.clientWidth / 3), behavior: "smooth" });
   };
   $("img").complete ? scrollTo() : $("img").addEventListener("load", scrollTo, { once: true });
 }

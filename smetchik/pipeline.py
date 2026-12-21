@@ -1,4 +1,4 @@
-"""Конвейер разбора: PDF → листы → тип листа → таблицы → строки ответа."""
+"""Конвейер разбора: PDF → листы → тип листа → таблицы → строки ответа; надписи чертежей → сверка."""
 from __future__ import annotations
 
 from dataclasses import asdict
@@ -6,6 +6,8 @@ from dataclasses import asdict
 from .assemble import EXTRA_FIELDS, Report, assemble_materials, assemble_works
 from .classify import classify
 from .context import settle_ties
+from .crosscheck import crosscheck
+from .drawings import read_drawing
 from .pages import prepare, render
 from .tables import Table, find_table
 
@@ -46,7 +48,8 @@ def _trace(tables: list[Table]):
 
 def run(pdf_path: str, progress=None, keep: dict | None = None, trace: list[dict] | None = None) -> dict:
     """Разбор PDF. progress(этап, сделано, всего) — для интерфейса. В keep записываем
-    листы и сетки таблиц, в trace — принятые текстовые строки и исправления до сборки."""
+    листы и сетки таблиц, в trace — принятые текстовые строки и исправления до сборки.
+    «_crosscheck» — сверка спецификации, ВОР и чертежей (только отчёт, ответ не меняет)."""
     say = progress or (lambda *a: None)
     say("Рендер листов", 0, 1)
     raws = render(pdf_path)
@@ -65,6 +68,11 @@ def run(pdf_path: str, progress=None, keep: dict | None = None, trace: list[dict
         if table is not None:
             tables.append(table)
     settle_document(tables)
+    drawings = [p for p in pages if p.kind == "other"]
+    blocks = []
+    for j, page in enumerate(drawings):
+        say(f"Чертёж на листе {page.number}: надписи", j, len(drawings))
+        blocks += read_drawing(page)
     if trace is not None:
         trace.extend(_trace(tables))
     if keep is not None:
@@ -74,4 +82,5 @@ def run(pdf_path: str, progress=None, keep: dict | None = None, trace: list[dict
     report = Report()
     materials = assemble_materials(tables, report)
     works = assemble_works(tables, report)
-    return {"materials": materials, "works": works, "_report": report.items}
+    check = crosscheck(materials, works, blocks)
+    return {"materials": materials, "works": works, "_report": report.items, "_crosscheck": check}

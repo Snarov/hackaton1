@@ -16,7 +16,9 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv[1:])
     src, dst = args.pdf, args.answer
     report_path = Path(f"{dst.removesuffix('.json')}.report.json")
-    if args.trace and args.trace.resolve() in {Path(src).resolve(), Path(dst).resolve(), report_path.resolve()}:
+    check_path = Path(f"{dst.removesuffix('.json')}.check.json")
+    if args.trace and args.trace.resolve() in {Path(src).resolve(), Path(dst).resolve(), report_path.resolve(),
+                                               check_path.resolve()}:
         parser.error("Для --trace нужен отдельный файл")
     t0 = time.time()
     from smetchik.pipeline import public, run
@@ -32,6 +34,13 @@ def main(argv: list[str]) -> int:
         with report_path.open("w", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=1)
         print(f"не прочитано: {len(report)} (см. отчёт рядом с ответом)", file=sys.stderr)
+    # сверка спецификации, ВОР и чертежей — отдельным файлом: на ответ не влияет
+    check = full.get("_crosscheck")
+    if check is not None:
+        check_path.write_text(json.dumps(check, ensure_ascii=False, indent=1), encoding="utf-8")
+        s = check["summary"]
+        print(f"сверка: расходится {s['differs']}, нет пары {s['missing']}, в пределах запаса {s['close']}, "
+              f"сходится {s['ok']} (см. {check_path.name})", file=sys.stderr)
     if args.trace:
         args.trace.write_text(json.dumps(trace, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
     print(f"{dst}: материалов {len(answer['materials'])}, работ {len(answer['works'])}, "
