@@ -1,0 +1,8 @@
+.venv
+.env
+debug
+документы
+шаблон-репозитория
+*.pdf
+__pycache__
+tests
