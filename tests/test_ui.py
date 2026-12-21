@@ -7,10 +7,12 @@
 import json
 import os
 import queue
+import tempfile
 import threading
 import time
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import quote
 
 import numpy as np
@@ -88,6 +90,9 @@ def srv():
     finally:
         server.shutdown()
         server.server_close()
+        for job in ui.JOBS.values():  # загруженные в тестах файлы не обрабатывались — убираем сами
+            if job.get("path", "").startswith(tempfile.gettempdir()):
+                Path(job["path"]).unlink(missing_ok=True)
         ui.JOBS, ui.WORK = old_jobs, old_work
 
 
@@ -202,6 +207,16 @@ def test_get_job_state_queued(srv):
     assert state["done"] == 0 and state["total"] == 1
     assert state["error"] is None
     assert "result" not in state  # результат ещё нет
+
+
+def test_queued_job_reports_place_in_queue(srv):
+    _, first = srv.upload()
+    _, second = srv.upload()
+    assert json.loads(_state(srv, second)[1])["stage"] == "В очереди: впереди 1"
+    ui.JOBS[first].update(status="running", started=time.time(), stage="Начало разбора")
+    assert json.loads(_state(srv, second)[1])["stage"] == "В очереди: впереди 1"
+    ui.JOBS[first]["status"] = "done"
+    assert json.loads(_state(srv, second)[1])["stage"] == "В очереди"
 
 
 def test_get_running_job_elapsed_is_live(srv):

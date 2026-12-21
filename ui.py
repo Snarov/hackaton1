@@ -39,7 +39,7 @@ WORK: "queue.Queue[str]" = queue.Queue()
 def _run_job(jid: str) -> None:
     """Обработать одно задание: конвейер → превью-листы → ответ. Ошибка не роняет сервер."""
     job = JOBS[jid]
-    job.update(status="running", started=time.time())
+    job.update(status="running", started=time.time(), stage="Начало разбора")
 
     def progress(stage: str, done: int, total: int) -> None:
         job.update(stage=stage, done=done, total=total)
@@ -116,6 +116,11 @@ class Handler(BaseHTTPRequestHandler):
             img = job.get("previews", {}).get(int(m.group(3)))
             return self.send(200, img, "image/jpeg") if img else self.send_json({"error": "нет листа"}, 404)
         state = {k: job.get(k) for k in ("status", "name", "stage", "done", "total", "error", "elapsed")}
+        if job["status"] == "queued":
+            with LOCK:
+                ahead = sum(1 for j in JOBS.values() if j["status"] == "running"
+                            or (j["status"] == "queued" and j.get("seq", 0) < job.get("seq", 0)))
+            state["stage"] = f"В очереди: впереди {ahead}" if ahead else "В очереди"
         if job["status"] == "running":
             state["elapsed"] = round(time.time() - job["started"], 1)
         if job["status"] == "done":
@@ -138,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
         name = _unquote(self.headers.get("X-Filename") or "документ.pdf")
         with LOCK:
             JOBS[jid] = {"status": "queued", "name": name, "path": path, "stage": "В очереди",
-                         "done": 0, "total": 1}
+                         "done": 0, "total": 1, "seq": len(JOBS)}
         WORK.put(jid)
         return self.send_json({"id": jid}, 201)
 

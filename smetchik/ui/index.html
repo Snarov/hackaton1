@@ -179,8 +179,20 @@ async function upload(file) {
   } catch (e) { show("drop"); $("err").textContent = "Не удалось загрузить: " + e.message; }
 }
 
+let pollFails = 0;
 async function poll() {
-  const r = await fetch(`/api/jobs/${job}`); const s = await r.json();
+  let r, s;
+  try {
+    r = await fetch(`/api/jobs/${job}`); s = await r.json();
+  } catch (e) {
+    // сбой одного запроса (сервер занят, соединение сброшено) — не повод бросать задание
+    pollFails++;
+    $("p-stage").textContent = pollFails > 3 ? "Нет связи с сервером, пробуем снова…" : $("p-stage").textContent;
+    setTimeout(poll, Math.min(700 * 2 ** pollFails, 5000));
+    return;
+  }
+  pollFails = 0;
+  if (r.status === 404) { show("drop"); $("err").textContent = "Задание не найдено: сервер перезапускали. Загрузите файл заново."; return; }
   if (s.status === "error") { show("drop"); $("err").textContent = "Ошибка разбора: " + s.error; return; }
   if (s.status === "done") { render(s); return; }
   $("p-stage").textContent = s.stage || "…";
