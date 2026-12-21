@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz
 
+from .lexicon import fix_confusions
 from .tables import Cell, Table, clean_numeric
 
 # ---------- единицы ----------
@@ -165,7 +166,7 @@ def fix_twins(text: str) -> str:
 
 
 def clean_name(text: str) -> str:
-    t = fix_twins(" ".join(text.split()))
+    t = fix_confusions(fix_twins(" ".join(text.split())))
     t = LEAD_JUNK.sub("", t)
     t = TRAIL_JUNK.sub("", t)
     return re.sub(r"(\s*\.\s*){2,}$", "", t).strip()

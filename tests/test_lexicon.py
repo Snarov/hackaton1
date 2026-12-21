@@ -1,0 +1,71 @@
+import pytest
+
+from smetchik.assemble import clean_name
+from smetchik.lexicon import fix_confusions, fix_part, fix_word
+
+
+@pytest.mark.parametrize("text, want", [
+    # «в» прочитана как «б»
+    ("Пробод медный", "Провод медный"),
+    ("полиэтиленобая труба", "полиэтиленовая труба"),
+    ("кабельных колодцеб", "кабельных колодцев"),
+    ("с запорным устройстбом", "с запорным устройством"),
+    ("оранжебого цбета", "оранжевого цвета"),
+    # несколько подмен в одном слове
+    ("круглого ббода", "круглого ввода"),
+    # «б» прочитана как «д»
+    ("для опознабательного столдика", "для опознавательного столбика"),
+    # составное слово: первая часть в словаре только как «волоконный»
+    ("Кабель болоконно-оптический", "Кабель волоконно-оптический"),
+    ("на 4 болокна", "на 4 волокна"),
+    # регистр сохраняется
+    ("Типобой знак", "Типовой знак"),
+    ("ПАССИБНЫЙ", "ПАССИБНЫЙ"),  # сокращения и слова прописью не трогаем
+])
+def test_fixes_letter_confusions(text, want):
+    assert fix_confusions(text) == want
+
+
+@pytest.mark.parametrize("text", [
+    "Бокс оптический", "без брони", "Разработка грунта бульдозерами", "в трубе", "до 10 м",
+    "кабель 2 каб", "диам.25мм", "Обратная засыпка", "Сплайс-кассета", "сигнально-информационная",
+])
+def test_leaves_known_and_unfixable_words(text):
+    assert fix_confusions(text) == text
+
+
+@pytest.mark.parametrize("text, want", [
+    ("сечением бмм2", "сечением 6мм2"),
+    ("сечением бмм", "сечением 6мм"),
+    ("б,0 мм", "6,0 мм"),
+    ("б0мм", "60мм"),
+    ("бокс 6 мм", "бокс 6 мм"),
+    ("б", "б"),
+])
+def test_six_before_unit(text, want):
+    assert fix_confusions(text) == want
+
+
+def test_unknown_word_without_known_variant_stays():
+    assert fix_part("Герметезирующая") == "Герметезирующая"
+    assert fix_word("абвгд-ебвжз") == "абвгд-ебвжз"
+
+
+def test_ambiguous_variant_is_not_guessed(monkeypatch):
+    import smetchik.lexicon as lx
+
+    known = {"вад", "баб"}  # из «бад» одной заменой получаются оба — не выбираем
+    monkeypatch.setattr(lx, "is_known", lambda w: w.lower() in known)
+    assert lx.fix_part("бад") == "бад"
+
+
+def test_fewest_swaps_wins(monkeypatch):
+    import smetchik.lexicon as lx
+
+    known = {"вбор", "ввор"}  # «ббор»: одна замена лучше двух
+    monkeypatch.setattr(lx, "is_known", lambda w: w.lower() in known)
+    assert lx.fix_part("ббор") == "вбор"
+
+
+def test_clean_name_applies_dictionary():
+    assert clean_name(" . Пробод медный сечением бмм2 . . .") == "Провод медный сечением 6мм2"
