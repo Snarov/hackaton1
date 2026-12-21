@@ -37,23 +37,23 @@ def build(path, out):
                "name": "название", "missing_parent": "нет родительской работы"}
     total = 0
     for (page, image), log in zip(pages(path), logs, strict=True):
-        items = [r for r in log.get("rows", []) if r["status"].startswith("review_")]
-        if not items:
-            continue
         h, w = image.shape
         mat = cv2.getRotationMatrix2D((w/2, h/2), log["angle"], 1.)
-        image = np.rot90(cv2.warpAffine(image, mat, (w,h), borderValue=255), log["turns_ccw"])
-        for row in items:
+        aligned = cv2.warpAffine(image, mat, (w,h), borderValue=255)
+        pending = [(i, table, r) for i, table in enumerate(log.get("tables", [log]), 1)
+                   for r in table.get("rows", []) if r["status"].startswith("review_")]
+        for index, table, row in pending:
+            image = np.rot90(aligned, table["turns_ccw"])
             total += 1
             cells = row["cells"]
             x, y, right, bottom = zip(*(c["box"] for c in cells))
             crop = image[max(0,min(y)-6):max(bottom)+6, min(x):max(right)+1]
             reason = reasons[row["status"][7:]]
-            html.append(f'<article><h2>Страница {page} · строка сетки {row["row"]} · {reason}</h2>'
+            html.append(f'<article><h2>Страница {page} · таблица {index} · строка сетки {row["row"]} · {reason}</h2>'
                         f'<img alt="Строка на скане" src="data:image/png;base64,{encode(crop)}">'
-                        '<table><tr><th>Поле</th><th>PP-OCRv6 Small</th><th>PP-OCRv5 East Slavic</th></tr>')
+                        '<table><tr><th>Поле</th><th>Первое чтение</th><th>PP-OCRv5 East Slavic</th></tr>')
             for key,label in [("unit", "Единица"), ("qty", "Количество")]:
-                text = show(cells[log["columns"][key]])
+                text = show(cells[table["columns"][key]])
                 other = row.get("second", {}).get(key, [""])[0] or "∅"
                 html.append(f'<tr><td>{label}</td><td>{escape(text)}</td><td>{escape(other)}</td></tr>')
             html.append("</table></article>")

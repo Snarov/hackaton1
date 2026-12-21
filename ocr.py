@@ -18,6 +18,7 @@ class Recognizer:
         opts.intra_op_num_threads = threads
         opts.inter_op_num_threads = 1
         opts.use_deterministic_compute = True
+        opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
         self.session = ort.InferenceSession(str(model), opts, providers=["CPUExecutionProvider"])
         self.input = self.session.get_inputs()[0].name
         symbols = yaml.safe_load(cfg.read_text(encoding="utf-8"))["PostProcess"]["character_dict"]
@@ -25,10 +26,18 @@ class Recognizer:
 
     def __call__(self, images):
         results = [None] * len(images)
-        widths = [max(8, round(im.shape[1] * 48 / im.shape[0])) for im in images]
+        widths = [min(3200, max(8, round(im.shape[1] * 48 / im.shape[0]))) for im in images]
         order = sorted(range(len(images)), key=widths.__getitem__)
-        for start in range(0, len(order), 8):
-            batch = order[start:start + 8]
+        start = 0
+        while start < len(order):
+            end = start + 1
+            while end < min(start + 8, len(order)):
+                width = widths[order[end]]
+                if width * (end-start+1) > 6000 or width > max(768, 2*widths[order[start]]):
+                    break
+                end += 1
+            batch = order[start:end]
+            start = end
             size = max(96, ((widths[batch[-1]] + 31) // 32) * 32)
             x = np.zeros((len(batch), 3, 48, size), dtype=np.float32)
             for j, i in enumerate(batch):

@@ -1,0 +1,124 @@
+{
+  "vok": {
+    "old": {
+      "seconds": 36.85,
+      "cpu": 58.81,
+      "peak_mib": 376.4,
+      "rows": {
+        "materials": 22,
+        "works": 45
+      },
+      "page_kinds": {
+        "no_grid": 4,
+        "works": 3,
+        "materials": 2
+      },
+      "pending": {
+        "review_quantity": 3,
+        "review_unit": 4
+      },
+      "linked_items": 0,
+      "linked_fragments": 0
+    },
+    "normal": {
+      "seconds": 32.89,
+      "cpu": 53.36,
+      "peak_mib": 351.4,
+      "rows": {
+        "materials": 22,
+        "works": 51
+      },
+      "page_kinds": {
+        "no_grid": 4,
+        "works": 3,
+        "materials": 2
+      },
+      "pending": {
+        "review_unit": 1
+      },
+      "linked_items": 0,
+      "linked_fragments": 0
+    },
+    "fast": {
+      "seconds": 25.71,
+      "cpu": 38.17,
+      "peak_mib": 334.9,
+      "rows": {
+        "materials": 22,
+        "works": 51
+      },
+      "page_kinds": {
+        "no_grid": 4,
+        "works": 3,
+        "materials": 2
+      },
+      "pending": {
+        "review_unit": 3
+      },
+      "linked_items": 0,
+      "linked_fragments": 0
+    },
+    "normal_and_fast_common_keys": 73
+  },
+  "light": {
+    "old": {
+      "seconds": 105.52,
+      "cpu": 147.5,
+      "peak_mib": 390.0,
+      "rows": {
+        "materials": 0,
+        "works": 0
+      },
+      "page_kinds": {
+        "no_grid": 15,
+        "unknown_grid": 18
+      },
+      "pending": {},
+      "linked_items": 0,
+      "linked_fragments": 0
+    },
+    "normal": {
+      "seconds": 122.71,
+      "cpu": 191.45,
+      "peak_mib": 339.8,
+      "rows": {
+        "materials": 71,
+        "works": 0
+      },
+      "page_kinds": {
+        "unknown_grid": 1,
+        "no_grid": 12,
+        "materials": 20
+      },
+      "pending": {
+        "review_quantity": 23,
+        "review_name": 12,
+        "review_unit": 7
+      },
+      "linked_items": 18,
+      "linked_fragments": 49
+    },
+    "fast": {
+      "seconds": 79.37,
+      "cpu": 113.34,
+      "peak_mib": 373.3,
+      "rows": {
+        "materials": 71,
+        "works": 0
+      },
+      "page_kinds": {
+        "unknown_grid": 1,
+        "no_grid": 12,
+        "materials": 20
+      },
+      "pending": {
+        "review_quantity": 23,
+        "review_name": 12,
+        "review_unit": 7
+      },
+      "linked_items": 18,
+      "linked_fragments": 49
+    },
+    "normal_and_fast_common_keys": 71
+  }
+}

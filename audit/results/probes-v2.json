@@ -1,0 +1,327 @@
+{
+  "synthetic": {
+    "baseline": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "blank": {
+      "exact": true,
+      "kind": "no_grid",
+      "matched": 0,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {}
+    },
+    "quantity": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "number_in_name": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "shift_112px": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "rotate_90": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "rotate_180": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "rotate_270": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "padded_baseline": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "skew_3": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "skew_6": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "scale_0.7": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "scale_1.3": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "other_font": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "six_rows": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 3
+      }
+    },
+    "five_rows": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 2
+      }
+    },
+    "larger_bottom_margin": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "synonym": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "qty_before_unit": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "new_unit": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "unsupported_unit": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    },
+    "repeat": {
+      "exact": true,
+      "kind": "works",
+      "matched": 2,
+      "extra": 0,
+      "missing": 0,
+      "statuses": {
+        "accepted": 2,
+        "blank": 7
+      }
+    }
+  },
+  "component": {
+    "standard": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ],
+      [
+        "Доставка груза",
+        "км",
+        15.7
+      ]
+    ],
+    "synonym": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ],
+      [
+        "Доставка груза",
+        "км",
+        15.7
+      ]
+    ],
+    "reordered": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ],
+      [
+        "Доставка груза",
+        "км",
+        15.7
+      ]
+    ],
+    "mark_after_unit": [
+      [
+        "Песок",
+        "кг",
+        9
+      ]
+    ],
+    "mark_before_unit": [
+      [
+        "Песок",
+        "кг",
+        9
+      ]
+    ],
+    "numbered_after_block": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ]
+    ],
+    "unnumbered_after_block": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ]
+    ],
+    "ambiguous_header": [
+      [
+        "Монтаж опор",
+        "шт",
+        14
+      ]
+    ],
+    "invalid_km_suffix": [
+      [
+        "Доставка груза",
+        "км",
+        15.7
+      ]
+    ],
+    "one_supported_reading": "шт",
+    "same_model_votes": "",
+    "quantity_conflict_accepted": false,
+    "quantity_equal_accepted": true
+  }
+}

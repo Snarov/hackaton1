@@ -3,16 +3,26 @@ import re
 from decimal import Decimal
 
 DASHES = str.maketrans({"–": "-", "—": "-", "−": "-", "‑": "-"})
-UNITS = set(("м м2 м3 км км2 см см2 см3 мм мм2 шт кг т г л компл к-т комплект пара ед рул уп "
-             "м.п пог.м км.каб км.тр км.труб км.линии км.цепи км.вол га чел.ч маш.ч точка "
-             "место участок узел линия стык соединение набор секция стр.дл пролет опора").split())
+UNITS = set(("м м2 м3 км км2 см см2 см3 мм мм2 шт кг т г л мл дм дм2 дм3 компл к-т комплект пара пар ед рул уп "
+             "м.п п.м пог.м га чел.ч маш.ч чел.-ч маш.-ч час ч смена сут точка "
+             "место участок узел линия стык соединение набор секция стр.дл пролет опора "
+             "точек узлов мест линий участков соединений опор стыков штук приборов изделий секций "
+             "рулон упаковка пачка блок прибор изделие наборов лист листов комплектов "
+             "квт вт квт.ч а в ква кн мпа м3/ч л/с т/ч м/с т.км т-км").split())
+LENGTH_SUFFIX = re.compile(r"(?:к?м)\.(?:каб(?:еля)?|тр(?:уб[ы]?)?|лини[ия]|цеп[иь]|вол(?:окна)?|пров(?:ода)?|лент[аы]|трасс[аы])")
 
 
 def unit_parts(raw):
     raw = "".join(raw.lower().split()).translate(str.maketrans("mk²³", "мк23"))
-    raw = re.sub(r"^\$?(м)\^([23])\$?$", r"\1\2", raw)
+    raw = re.sub(r"\$?(м)\^?\{?([23])\}?\$?", r"\1\2", raw)
+    if raw.strip(".") in UNITS:
+        return (raw.strip("."),)
+    scale = re.fullmatch(r"(10{1,4})([а-я].*)", raw.strip("."))
+    if scale and scale[2] in UNITS:
+        # Preserve the printed unit and its scale. Never multiply the quantity.
+        return (scale[1]+" "+scale[2],)
     parts = tuple(x.strip(".") for x in raw.split("/"))
-    if all(part in UNITS or re.fullmatch(r"км\.[а-яё]{2,12}", part) for part in parts):
+    if all(part in UNITS or LENGTH_SUFFIX.fullmatch(part) for part in parts):
         return parts
     return ()
 
@@ -28,6 +38,9 @@ def quantities(raw):
 
 def pairs(unit, qty):
     us, qs = unit_parts(unit), quantities(qty)
+    # A dash reserves an empty slot. One unit and one actual value are unambiguous.
+    if len(us) == 1 and len(qs) == 2 and qs.count(None) == 1:
+        qs = tuple(q for q in qs if q is not None)
     if not us or len(us) != len(qs):
         return []
     return [(u, int(q) if q == int(q) else float(q)) for u, q in zip(us, qs) if q]
