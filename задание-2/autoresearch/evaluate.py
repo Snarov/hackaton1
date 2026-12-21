@@ -122,6 +122,8 @@ def match(pred, gold, key_name="name"):
     prec = len(tp) / len(pred) if pred else 0.0
     rec = len(tp) / len(gold) if gold else 0.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
+    if not pred and not gold:  # категории нет ни в эталоне, ни в ответе (ВОР без СО) — решение человека 21.12
+        f1 = 1.0
     missed = [g for j, g in enumerate(gold) if j not in used_g]
     extra = [p for i, p in enumerate(pred) if i not in used_p]
     return {"tp": tp, "precision": prec, "recall": rec, "f1": f1, "missed": missed, "extra": extra}
