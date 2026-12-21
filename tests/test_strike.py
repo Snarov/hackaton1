@@ -46,3 +46,31 @@ def test_vertical_streak_is_not_text():
     # рядом с штрихом есть текст — читаем как обычно
     ink[30:50, 200:260] = 255
     assert not only_vertical_streak(ink, line_h=30)
+
+
+def test_merged_repeated_digits_are_reread_stretched(monkeypatch):
+    # «11» тонким шрифтом: CTC слил две единицы в одну; растянутая строка читается как «11»
+    import smetchik.tables as tables
+
+    ink = np.zeros((40, 30), np.uint8)
+    ink[2:38, 8:11] = 255
+    ink[2:38, 18:21] = 255
+    seen = []
+
+    class Lat:
+        text, score = "11", 0.9
+
+    monkeypatch.setattr(tables, "read_lattice", lambda img: seen.append(img.shape) or Lat())
+    crop = 255 - ink
+    assert tables.unmerge_repeats(crop, ink, "1", 0.8) == ("11", 0.9)
+    assert seen == [(40, 60)]  # растянута по ширине вдвое
+    # штрихов столько же, сколько цифр, — повторно не читаем
+    assert tables.unmerge_repeats(crop, ink, "11", 0.8) == ("11", 0.8) and len(seen) == 1
+    # повторное чтение не сходится со штрихами — остаётся прежнее
+    Lat.text = "111"
+    assert tables.unmerge_repeats(crop, ink, "1", 0.8) == ("1", 0.8)
+    # запятая и дробь: «8/2» — три высоких штриха, «/» считается
+    ink2 = np.zeros((40, 60), np.uint8)
+    for x in (5, 25, 45):
+        ink2[2:38, x:x + 3] = 255
+    assert tables.unmerge_repeats(255 - ink2, ink2, "8/2", 0.8) == ("8/2", 0.8)

@@ -125,6 +125,7 @@ docker run --rm --network none -v "$PWD/data:/data" smetchik /data/докуме�
 .venv/bin/python tools/local_score.py ответ.json эталон.json -v    # локальная оценка по правилам API
 .venv/bin/python tools/distort.py документ.pdf каталог/            # искажённые копии скана
 sh tools/robustness.sh каталог/ эталон.json                        # прогон и оценка по каждой копии
+.venv/bin/python tools/make_synthetic.py каталог/ --font all       # синтетика с эталоном, в т. ч. рукописными шрифтами (macOS)
 ```
 
 ### Как проверить исправления OCR

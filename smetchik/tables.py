@@ -18,6 +18,7 @@ from .context import Correction, Tie
 from .decode import read_line
 from .ocr import tesseract_digits
 from .pages import Page, read_lattice, recognize
+from .units import read_unit
 
 
 # доли размеров листа и пороги в пикселях при 300 dpi
@@ -398,12 +399,16 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
         crop = cv2.copyMakeBorder(crop, 8, 8, 8, 8, cv2.BORDER_CONSTANT, value=255)
         lat = read_lattice(crop)
         text, score, reading = lat.text, lat.score, None
-        if role in WORD_ROLES:
+        if role == "unit":
+            text = read_unit(lat)
+        elif role in WORD_ROLES:
             code = role in CODE_ROLES
             reading = Reading(lat.text, lat.text)
             text = read_line(lat, lowercase_only=code, agreement=not code,
                              ties=reading.ties if role == "name" else None, corrections=reading.corrections)
             reading.text = text
+        if role in NUMERIC_ROLES and looks_numeric(text):
+            text, score = unmerge_repeats(crop, ink[y0:y1 + 1, x0:x1 + 1], text, score)
         if role in NUMERIC_ROLES and not looks_numeric(text):
             alt = tesseract_digits(crop, NUMERIC_CHARS)
             if looks_numeric(alt):
@@ -437,6 +442,34 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
     return cell
 
 
+STRETCH = 2.0  # во столько раз растягиваем строку по ширине при повторном чтении
+TALL_STROKE = 0.5  # штрих выше этой доли строки — цифра или «/», а не запятая, точка или тире
+
+
+def tall_strokes(ink: np.ndarray) -> int:
+    """Число отдельных высоких штрихов в строке: цифры и косые черты."""
+    _, _, stats, _ = cv2.connectedComponentsWithStats((ink > 0).astype(np.uint8), connectivity=8)
+    return int(sum(h >= TALL_STROKE * ink.shape[0] for h in stats[1:, cv2.CC_STAT_HEIGHT]))
+
+
+def _tall_chars(text: str) -> int:
+    return sum(ch.isdigit() or ch == "/" for ch in text)
+
+
+def unmerge_repeats(crop: np.ndarray, ink: np.ndarray, text: str, score: float) -> tuple[str, float]:
+    """Одинаковые узкие цифры рядом («11» тонким рукописным шрифтом) попадают в соседние кадры
+    распознавателя, и CTC сливает их в одну. Если отдельных высоких штрихов больше, чем прочитано
+    цифр и «/», читаем строку, растянутую по ширине: между знаками появляются пустые кадры.
+    Новое чтение берём, только если в нём ровно столько цифр и «/», сколько штрихов."""
+    strokes = tall_strokes(ink)
+    if strokes <= _tall_chars(text):
+        return text, score
+    lat = read_lattice(cv2.resize(crop, None, fx=STRETCH, fy=1.0, interpolation=cv2.INTER_CUBIC))
+    if looks_numeric(lat.text) and _tall_chars(lat.text) == strokes:
+        return lat.text, lat.score
+    return text, score
+
+
 def looks_numeric(text: str) -> bool:
     t = clean_numeric(text)
     return bool(t) and all(ch in NUMERIC_CHARS for ch in t) and any(ch.isdigit() for ch in t)
@@ -454,7 +487,9 @@ def clean_numeric(text: str) -> str:
 
 # ---------- сборка таблицы ----------
 
-def find_table(page: Page) -> Table | None:
+def find_table(page: Page, min_roles: int = 0) -> Table | None:
+    """Таблица листа. С min_roles — только если по ячейкам шапки опознано не меньше стольких граф
+    формы (тогда тело таблицы не читается зря)."""
     band = header_band(page)
     if band is None:
         return None
@@ -524,6 +559,8 @@ def find_table(page: Page) -> Table | None:
     header_texts = [" ".join(header_cells[r][c].text for r in range(header_rows)).replace("\n", " ")
                     for c in range(len(xs) - 1)]
     table.roles = assign_roles(page.kind, header_texts)
+    if len(set(table.roles) & set(HEADER_COLUMNS[page.kind])) < min_roles:
+        return None
     table.cells = header_cells + [
         [cell_at(r, c, table.role_of(c)) for c in range(len(xs) - 1)]
         for r in range(header_rows, len(ys) - 1)

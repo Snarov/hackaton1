@@ -10,6 +10,7 @@ import re
 from rapidfuzz import fuzz
 
 from .pages import Page
+from .units import UNIT_LATIN, UPPER_TWINS
 
 # графы шапки; у каждой — варианты написания
 HEADER_COLUMNS = {
@@ -39,11 +40,11 @@ MIN_COLUMNS = 3
 FUZZ = 85
 
 
-# латинские и цифровые двойники кириллицы, как их выдаёт OCR на курсиве (только для сравнения шапок)
-HOMOGLYPHS = str.maketrans({
-    "a": "а", "b": "в", "c": "с", "d": "д", "e": "е", "h": "н", "k": "к", "m": "м", "n": "п",
-    "o": "о", "p": "р", "r": "г", "t": "т", "u": "и", "x": "х", "y": "у", "3": "з",
-})
+# латинские, греческие и цифровые двойники кириллицы, как их выдаёт OCR на курсиве и рукописи
+# (только для сравнения шапок). Прописные заменяются до перевода в строчные: «Δ» — это «Д»,
+# а строчная «δ» — курсивная «б»
+UPPER_HOMOGLYPHS = str.maketrans({k: v.upper() for k, v in UPPER_TWINS.items() if not k.isascii()})
+HOMOGLYPHS = str.maketrans({**UNIT_LATIN, "m": "м", "3": "з", "0": "о", "6": "б"})
 
 
 def norm(text: str) -> str:
@@ -53,7 +54,7 @@ def norm(text: str) -> str:
 
 
 def header_norm(text: str) -> str:
-    return norm(text.lower().translate(HOMOGLYPHS))
+    return norm(text.translate(UPPER_HOMOGLYPHS).lower().translate(HOMOGLYPHS))
 
 
 def stacked_texts(page: Page) -> list[str]:
@@ -97,9 +98,21 @@ def column_hits(texts: list[str], columns: dict[str, list[str]]) -> dict[str, st
     return hits
 
 
-def classify(page: Page) -> str:
+def _best(page: Page) -> tuple[str, int]:
     texts = stacked_texts(page)
     scores = {kind: column_hits(texts, cols) for kind, cols in HEADER_COLUMNS.items()}
     best = max(scores, key=lambda k: len(scores[k]))
-    page.kind = best if len(scores[best]) >= MIN_COLUMNS else "other"
+    return best, len(scores[best])
+
+
+def classify(page: Page) -> str:
+    best, hits = _best(page)
+    page.kind = best if hits >= MIN_COLUMNS else "other"
     return page.kind
+
+
+def near_kind(page: Page) -> str | None:
+    """Тип, которому не хватило одной графы. Детектор на целом листе пропускает тонкие и
+    рукописные надписи шапки; такой лист проверяем по ячейкам шапки (tables.find_table)."""
+    best, hits = _best(page)
+    return best if hits == MIN_COLUMNS - 1 else None
