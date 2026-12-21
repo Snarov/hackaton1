@@ -109,15 +109,17 @@ def ink(img):
     return cv2.adaptiveThreshold(np.array(img), 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY_INV, 31, 15)
 
 
-def remove_lines(img, grow=1, gray=False):
+def remove_lines(img, grow=1, gray=False, noisy=None):
     """Убирает длинные горизонтальные и вертикальные линии сетки таблицы.
 
     grow — во сколько раз лист увеличен: края линий шире. gray — лист мелкого шрифта:
     вместо своих чернил отдаётся серый лист с забеленными линиями, порог Tesseract выбирает
     сам. У тонких штрихов мелкого шрифта ореол размытия скана сравним со штрихом, и
     адаптивный порог с постоянным сдвигом склеивает буквы в пятна («шт» — в кляксу);
-    общий порог по серому листу оставляет штрихи тонкими. Медианы нет: точки крапа
-    Tesseract отсекает своим порогом.
+    общий порог по серому листу оставляет штрихи тонкими. noisy — решение о медиане,
+    принятое по исходному листу (на увеличенном точка в 1 px уже пятно 2×2): тёмный крап
+    скана общий порог не отсекает, медиана 3×3 на увеличенном листе убирает его и оставляет
+    штрихи.
     """
     a = np.array(img)
     bw = ink(img)
@@ -125,7 +127,7 @@ def remove_lines(img, grow=1, gray=False):
     v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, a.shape[0] // 30)))
     lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((2 * round(grow) + 1,) * 2, np.uint8))
     if gray:
-        a = a.copy()
+        a = cv2.medianBlur(a, 3) if noisy else a.copy()
         a[lines > 0] = 255
         return Image.fromarray(a)
     text = cv2.bitwise_and(bw, cv2.bitwise_not(lines))
@@ -1043,7 +1045,8 @@ def main(pdf_path, out_path):
         k = text_scale(clean, *table_grid(img))
         if k > 1:  # мелкий шрифт: модели читают увеличенный серый лист; координаты слов — доли листа
             big = img.resize((round(img.width * k), round(img.height * k)), Image.LANCZOS)
-            clean, t_pp = remove_lines(big, grow=k, gray=True), ocr_pp(big)
+            clean = remove_lines(big, grow=k, gray=True, noisy=speck_share(ink(img)) > 0.25)
+            t_pp = ocr_pp(big)
         texts = [ocr(clean, TESS_FAST), ocr(clean, TESSDATA), t_pp]  # порядок моделей — как в ENGINES
         per_engine, page_form = page_tables(img, [fix_text(t) for t in texts], kind, i, form)
         if page_form:
