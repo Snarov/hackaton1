@@ -1,0 +1,145 @@
+{
+  "fonts": [
+    "arial.ttf",
+    "times.ttf",
+    "ariali.ttf"
+  ],
+  "count": 252,
+  "repeats": 3,
+  "models": {
+    "eslav": {
+      "median_ms_per_line": 39.84,
+      "qty": [
+        117,
+        120
+      ],
+      "clean": [
+        93,
+        126
+      ],
+      "noisy": [
+        79,
+        126
+      ],
+      "unit": [
+        15,
+        60
+      ],
+      "mark": [
+        5,
+        36
+      ],
+      "name": [
+        35,
+        36
+      ]
+    },
+    "cyr": {
+      "median_ms_per_line": 44.55,
+      "qty": [
+        116,
+        120
+      ],
+      "clean": [
+        99,
+        126
+      ],
+      "noisy": [
+        78,
+        126
+      ],
+      "unit": [
+        20,
+        60
+      ],
+      "mark": [
+        6,
+        36
+      ],
+      "name": [
+        35,
+        36
+      ]
+    },
+    "tiny": {
+      "median_ms_per_line": 6.21,
+      "qty": [
+        67,
+        120
+      ],
+      "clean": [
+        73,
+        126
+      ],
+      "noisy": [
+        70,
+        126
+      ],
+      "unit": [
+        17,
+        60
+      ],
+      "mark": [
+        23,
+        36
+      ],
+      "name": [
+        36,
+        36
+      ]
+    },
+    "small": {
+      "median_ms_per_line": 29.71,
+      "qty": [
+        116,
+        120
+      ],
+      "clean": [
+        115,
+        126
+      ],
+      "noisy": [
+        112,
+        126
+      ],
+      "unit": [
+        51,
+        60
+      ],
+      "mark": [
+        24,
+        36
+      ],
+      "name": [
+        36,
+        36
+      ]
+    }
+  },
+  "qty_agreement": {
+    "eslav+cyr": [
+      116,
+      118
+    ],
+    "eslav+tiny": [
+      67,
+      67
+    ],
+    "eslav+small": [
+      115,
+      115
+    ],
+    "cyr+tiny": [
+      67,
+      67
+    ],
+    "cyr+small": [
+      114,
+      114
+    ],
+    "tiny+small": [
+      67,
+      67
+    ]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "sha256": "7b405a9959908a8ff74bead84da885c82dbae365599223ada3de9d45e799cc69",
+  "pages": 9,
+  "rows": 73,
+  "published_byte_match": true,
+  "reversed": {
+    "same_with_page_mapping": 73,
+    "missing": 0,
+    "extra": 0
+  },
+  "replay_exact": true,
+  "without_power_retries": {
+    "missing": 9,
+    "extra": 2
+  },
+  "ablation": {
+    "стр.дл": {
+      "missing": 1,
+      "extra": 0
+    },
+    "участок": {
+      "missing": 1,
+      "extra": 0
+    },
+    "both": {
+      "missing": 2,
+      "extra": 0
+    }
+  }
+}

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 395" width="1000" height="395" role="img" aria-labelledby="title desc">
+  <title id="title">Как оптоволокно попадает на раму над дорогой</title>
+  <desc id="desc">Условный разрез. Оранжевый кабель идёт под землёй внутри трубы через кабельный колодец и поднимается по стойке к оборудованию. Кабель и трубу измеряют в метрах, колодцы считают поштучно.</desc>
+  <defs>
+    <pattern id="hatch" width="12" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 12 12 0" stroke="#cbd5d2" stroke-width="1.3"/>
+    </pattern>
+    <pattern id="frame" width="64" height="32" patternUnits="userSpaceOnUse" x="567" y="61">
+      <path d="M0 31 32 1 64 31M0 0V32" stroke="#365464" stroke-width="3" fill="none"/>
+    </pattern>
+    <style>
+      text{font-family:Arial,sans-serif;fill:#173845;font-size:25px;font-weight:700}
+      .dim{font-size:19px;font-weight:400;fill:#42616d}
+      .call{stroke:#47606a;stroke-width:2;fill:none}
+    </style>
+  </defs>
+  <rect width="1000" height="395" rx="14" fill="#f5f7f5"/>
+  <g stroke="#b4c4c6" stroke-width="1">
+    <path d="M25 18h15m-7-7v15M960 18h15m-7-7v15M25 376h15m-7-7v15M960 376h15m-7-7v15"/>
+  </g>
+  <path d="M20 233H980V350H20Z" fill="#e6ebe7"/>
+  <path d="M20 233H980V350H20Z" fill="url(#hatch)"/>
+  <path d="M20 233H980" stroke="#294957" stroke-width="3"/>
+  <path d="M617 238H888" stroke="#738790" stroke-width="11"/>
+  <g stroke="#294957" stroke-width="3">
+    <path d="M520 226h65v60h-65zM895 226h65v60h-65z" fill="#bacacc"/>
+    <path d="M536 227V61h32v166zM912 227V61h32v166z" fill="#d7e1e1"/>
+    <rect x="568" y="61" width="344" height="32" fill="url(#frame)"/>
+    <path d="M532 222h40m336 0h40" stroke-width="6"/>
+  </g>
+  <rect x="662" y="47" width="160" height="64" rx="4" fill="#1c3d48"/>
+  <path d="M686 92V66m-10 10 10-10 10 10M733 92V66m-10 10 10-10 10 10M780 92V66m-10 10 10-10 10 10" fill="none" stroke="#edc76e" stroke-width="5"/>
+  <text x="742" y="33" text-anchor="middle" class="dim">Дорожная рама</text>
+  <g transform="translate(746 199)">
+    <path d="M-66 20v-23l10-5 13-27q4-6 11-6h64q7 0 11 6l13 27 10 5v23z" fill="#819ba3" stroke="#294957" stroke-width="3"/>
+    <path d="M-45-10l11-23h68l11 23" fill="#eef5f4"/>
+    <rect x="-53" y="0" width="26" height="7" rx="3" fill="#f8dc8e"/><rect x="27" y="0" width="26" height="7" rx="3" fill="#f8dc8e"/>
+    <path d="M-55 21v12h18V21m74 0v12h18V21" fill="#294957"/>
+  </g>
+  <path d="M37 284H498" stroke="#265d78" stroke-width="30"/>
+  <path d="M37 284H498" stroke="#ecf3f6" stroke-width="18"/>
+  <path d="M102 319V260L136 238V230H198V238L232 260V319Z" stroke="#355969" stroke-width="7" fill="#fff"/>
+  <rect x="121" y="222" width="92" height="12" fill="#254450"/>
+  <path d="M37 284H490Q550 284 550 241V101Q550 77 574 77H662" fill="none" stroke="#fff" stroke-width="11"/>
+  <path d="M37 284H490Q550 284 550 241V101Q550 77 574 77H662" stroke="#df5423" stroke-width="6" fill="none"/>
+  <g class="call">
+    <path d="M105 112H167V215M344 210H396V266M420 57H480L550 138"/>
+  </g>
+  <g fill="#274d5d"><circle cx="167" cy="215" r="4"/><circle cx="396" cy="266" r="4"/><circle cx="550" cy="138" r="5" fill="#df5423"/></g>
+  <text x="48" y="52">Кабельный</text><text x="48" y="81">колодец</text>
+  <text x="48" y="117" class="dim">шт.</text>
+  <text x="260" y="51" style="fill:#b93a12">Оптоволокно</text>
+  <text x="260" y="79" class="dim">метры кабеля</text>
+  <text x="280" y="166">Труба</text><text x="280" y="193" class="dim">метры трубы</text>
+  <text x="500" y="382" text-anchor="middle" class="dim">Учебный разрез · без масштаба</text>
+</svg>

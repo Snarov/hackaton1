@@ -1,0 +1,188 @@
+{
+  "old": {
+    "work": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "work_noise": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "spec": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "continuation": {
+      "matched": 0,
+      "expected": 1,
+      "extra": 0,
+      "exact": false
+    },
+    "spec_noise": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "stacked": {
+      "matched": 0,
+      "expected": 4,
+      "extra": 0,
+      "exact": false
+    },
+    "short": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "unrelated": {
+      "matched": 0,
+      "expected": 0,
+      "extra": 0,
+      "exact": true
+    },
+    "high_header": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    },
+    "wrap": {
+      "matched": 0,
+      "expected": 2,
+      "extra": 0,
+      "exact": false
+    }
+  },
+  "normal": {
+    "work": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "work_noise": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "spec": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "continuation": {
+      "matched": 1,
+      "expected": 1,
+      "extra": 0,
+      "exact": true
+    },
+    "spec_noise": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "stacked": {
+      "matched": 4,
+      "expected": 4,
+      "extra": 0,
+      "exact": true
+    },
+    "short": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "unrelated": {
+      "matched": 0,
+      "expected": 0,
+      "extra": 0,
+      "exact": true
+    },
+    "high_header": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "wrap": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    }
+  },
+  "fast": {
+    "work": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "work_noise": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "spec": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "continuation": {
+      "matched": 1,
+      "expected": 1,
+      "extra": 0,
+      "exact": true
+    },
+    "spec_noise": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "stacked": {
+      "matched": 4,
+      "expected": 4,
+      "extra": 0,
+      "exact": true
+    },
+    "short": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "unrelated": {
+      "matched": 0,
+      "expected": 0,
+      "extra": 0,
+      "exact": true
+    },
+    "high_header": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    },
+    "wrap": {
+      "matched": 2,
+      "expected": 2,
+      "extra": 0,
+      "exact": true
+    }
+  }
+}

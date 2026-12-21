@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc">
+  <title id="title">Сметчик. Как из скана получить количество</title>
+  <desc id="desc">В учебной строке 12 метров обозначают длину секции. В графе количества указано 8 штук. Программа находит ячейки, читает текст, сверяет число и единицу. При успешной проверке строка попадает в ответ. При конфликте распознаваний она остаётся в журнале.</desc>
+  <style>
+    text { font-family: Arial, "DejaVu Sans", sans-serif; fill: #112f44 }
+    .title { font-size: 39px; font-weight: 700 }
+    .tag { font-size: 18px; font-weight: 700; letter-spacing: 1px }
+    .body { font-size: 23px }
+    .heading { font-size: 26px; font-weight: 700 }
+    .muted { fill: #496579 }
+    .green { fill: #006352 }
+    .orange { fill: #8b4308 }
+    .white { fill: #fff }
+    .arrow { fill: none; stroke: #4c697b; stroke-width: 3; stroke-linejoin: round }
+  </style>
+  <rect width="1280" height="720" fill="#f3f7fa"/>
+  <text x="48" y="43" class="tag green">СМЕТЧИК  /  СХЕМА РЕШЕНИЯ</text>
+  <text x="1232" y="43" class="tag muted" text-anchor="end">ЛОКАЛЬНО  ·  CPU  ·  БЕЗ LLM</text>
+  <text x="48" y="99" class="title">Как отличить длину секции от количества секций?</text>
+
+  <rect x="48" y="133" width="1184" height="110" rx="12" fill="#fff" stroke="#c1d1dc" stroke-width="2"/>
+  <path d="M792 134H1220Q1231 134 1231 145V231Q1231 242 1220 242H792Z" fill="#d1f4e9"/>
+  <path d="M48 181H1232M575 133V243M792 133V243M984 133V243" stroke="#c1d1dc" stroke-width="2"/>
+  <g class="tag">
+    <text x="72" y="165" class="muted">НАИМЕНОВАНИЕ</text>
+    <text x="600" y="165" class="muted">МАРКА</text>
+    <text x="816" y="165" class="green">ЕДИНИЦА</text>
+    <text x="1008" y="165" class="green">КОЛИЧЕСТВО</text>
+  </g>
+  <g class="heading">
+    <text x="72" y="221">Секция длиной 12 м</text>
+    <text x="600" y="221">А-18</text>
+    <text x="816" y="221" class="green">шт.</text>
+    <text x="1008" y="221" class="green">8</text>
+  </g>
+  <path class="arrow" d="M228 243V281M408 381H454M820 381H866"/>
+  <path fill="#4c697b" d="M220 275h16l-8 13zM448 373v16l13-8zM860 373v16l13-8z"/>
+  <text x="1232" y="270" class="muted" font-size="18" text-anchor="end">Учебный пример из сквозного теста</text>
+
+  <g fill="#fff" stroke="#c1d1dc" stroke-width="2">
+    <rect x="48" y="290" width="360" height="183" rx="15"/>
+    <rect x="460" y="290" width="360" height="183" rx="15"/>
+    <rect x="872" y="290" width="360" height="183" rx="15"/>
+  </g>
+  <g class="tag">
+    <text x="72" y="326" class="green">01  /  OPENCV</text>
+    <text x="484" y="326" class="green">02  /  PP-OCRv6 SMALL</text>
+    <text x="896" y="326" class="green">03  /  PP-OCRv5 EAST SLAVIC</text>
+  </g>
+  <g class="heading">
+    <text x="72" y="367">Найти ячейки</text>
+    <text x="484" y="367">Прочитать таблицу</text>
+    <text x="896" y="367">Сверить значения</text>
+  </g>
+  <g class="body">
+    <text x="72" y="411">Выравниваем скан</text>
+    <text x="72" y="442">и выделяем сетку.</text>
+    <text x="484" y="411">По заголовкам находим</text>
+    <text x="484" y="442">нужные столбцы.</text>
+    <text x="896" y="411">Повторно читаем число</text>
+    <text x="896" y="442">и единицу измерения.</text>
+  </g>
+  <path class="arrow" d="M1052 473V505H332V538M948 505V538"/>
+  <path fill="#4c697b" d="M324 531h16l-8 13zM940 531h16l-8 13z"/>
+  <rect x="48" y="545" width="568" height="137" rx="15" fill="#006352"/>
+  <rect x="664" y="545" width="568" height="137" rx="15" fill="#ffebce"/>
+  <text x="72" y="582" class="tag white">ПРОВЕРКА ПРОЙДЕНА</text>
+  <text x="72" y="623" class="heading white">8 шт. попадают в answer.json</text>
+  <text x="72" y="657" class="body white">12 м остаются в названии секции.</text>
+  <text x="688" y="582" class="tag orange">ЕСЛИ МОДЕЛИ ПРОЧЛИ 8 И 3</text>
+  <text x="688" y="623" class="heading orange">Строка уходит на проверку</text>
+  <text x="688" y="657" class="body orange">Сохраняем оба числа и адрес ячейки.</text>
+</svg>
