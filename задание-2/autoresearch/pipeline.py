@@ -96,11 +96,16 @@ def render(page):
     return Image.frombytes("L", (pix.width, pix.height), pix.samples)
 
 
-def orient(img):
+def osd_deg(img):
+    """Поворот листа по Tesseract OSD: 0, 90, 180 или 270°."""
     with tesserocr.PyTessBaseAPI(path=TESSDATA, lang="osd", psm=tesserocr.PSM.OSD_ONLY) as api:
         api.SetImage(img)
         info = api.DetectOrientationScript()
-    deg = (info or {}).get("orient_deg", 0) or 0
+    return (info or {}).get("orient_deg", 0) or 0
+
+
+def orient(img):
+    deg = osd_deg(img)
     return img.rotate(deg, expand=True) if deg else img
 
 
@@ -800,6 +805,11 @@ def fix_text(lines):
     return [[t._replace(text=fix_word(t.text)) for t in line] for line in lines]
 
 
+def dict_words(lines):
+    """Число слов русского языка (от трёх букв) в строках OCR."""
+    return sum(known(w) for w in re.findall(r"[а-яё]{3,}", as_text(lines).lower()))
+
+
 def known_share(name):
     """Доля слов наименования из словаря.
 
@@ -1023,10 +1033,18 @@ def main(pdf_path, out_path):
     result = {"materials": [], "works": [], "needed": []}
     form = None  # бланк последнего листа таблицы — для листов-продолжений без шапки
     for i, page in enumerate(doc, start=1):
-        img = orient(render(page))
+        raw = render(page)
+        deg = osd_deg(raw)
+        img = raw.rotate(deg, expand=True) if deg else raw
         # тип листа — по PP-OCR: он сам уменьшает большой лист (на чертеже A2 ~2 с против ~7 с
         # у Tesseract) и на шумном скане читает шапку лучше; Tesseract — только на листах таблиц
         t_pp = ocr_pp(img)
+        if deg == 180:
+            # на мелком шрифте скана OSD путает 0 и 180°: PP читает перевёрнутый текст мусором,
+            # поэтому берётся ориентация, где больше слов русского языка
+            t0 = ocr_pp(raw)
+            if dict_words(t0) > dict_words(t_pp):
+                img, t_pp = raw, t0
         kind = page_kind(img, t_pp)
         if t_pp.vertical > 0.5:
             # большая часть строк текста вертикальна: поворот листа по OSD неверен
