@@ -17,7 +17,7 @@ import re
 from functools import lru_cache
 
 # прочитанная буква → какой она могла быть на самом деле
-CONFUSIONS = {"б": "в", "д": "б"}
+CONFUSIONS = {"б": "в", "д": "б", "з": "э"}
 MAX_SLOTS = 6  # больше подозрительных букв в одном слове — не перебираем
 MIN_LEN = 3  # короткие слова и сокращения («каб», «уч») не трогаем без нужды
 # лишняя буква («полибинилхлориданого»): удаление одной буквы пробуем только в длинных словах,
@@ -80,6 +80,30 @@ def fix_part(part: str, prefix: bool = False) -> str:
     return part if best is None else _with_case(part, best)
 
 
+RU_LETTERS = "абвгдежзийклмнопрстуфхцчшщъыьэюя"
+MIN_LEN_INSERT = 4
+
+
+# слова обозначений документов: при нескольких вариантах вставки («альтом», «альбом», «альфом»)
+# предпочитаем их
+DOC_WORDS = {"альбом", "выпуск", "серия", "лист", "часть", "том", "чертёж", "чертеж", "раздел", "книга"}
+
+
+def fix_missing_letter(word: str) -> str:
+    """Пропущенная буква («альом» → «альбом»): если вставка ровно одной буквы даёт
+    единственное слово из словаря. Для коротких служебных слов в марках («альбом», «выпуск»),
+    в наименованиях не применяем — там пропуск неотличим от опечатки самого документа."""
+    if len(word) < MIN_LEN_INSERT or is_known(word):
+        return word
+    low = word.lower()
+    found = {low[:i] + ch + low[i:] for i in range(1, len(low) + 1) for ch in RU_LETTERS}
+    found = {w for w in found if is_known(w)}
+    if len(found) > 1:
+        m = _morph()
+        found = {w for w in found if any(p.normal_form in DOC_WORDS for p in m.parse(w))}
+    return _with_case(word, found.pop()) if len(found) == 1 else word
+
+
 def _best(cands: list[tuple[int, str]], prefix: bool) -> str | None:
     """Единственное известное слово с наименьшим числом замен; при равенстве — ничего."""
     found: dict[int, set[str]] = {}
@@ -100,6 +124,67 @@ def fix_word(token: str) -> str:
     return "-".join(fix_part(p, prefix=i < len(parts) - 1) for i, p in enumerate(parts))
 
 
+# Подмена может дать другое настоящее слово: «труба» → «труда», «трубы» → «труды». Словарь такое
+# не ловит. Если у подмены есть вариант из технического словаря (а у прочитанного слова — нет),
+# берём его, когда слово стоит первым в наименовании (это главное существительное: «Трубы
+# напорные…») или согласовано с соседним прилагательным («Труба стальная»). «Затраты труда» не трогаем.
+DOMAIN_LEMMAS = {"труба", "трубка", "трубный", "вал", "ввод"}
+
+
+def _agrees(noun, adj) -> bool:
+    if "ADJF" not in adj.tag or "NOUN" not in noun.tag:
+        return False
+    if noun.tag.number != adj.tag.number or noun.tag.case != adj.tag.case:
+        return False
+    return noun.tag.number == "plur" or noun.tag.gender == adj.tag.gender
+
+
+def _agrees_with(word: str, neighbour: str | None) -> bool:
+    if not neighbour:
+        return False
+    m = _morph()
+    return any(_agrees(n, a) for n in m.parse(word) for a in m.parse(neighbour))
+
+
+def _domain_variant(word: str) -> str | None:
+    low = word.lower()
+    m = _morph()
+    if any(p.normal_form in DOMAIN_LEMMAS for p in m.parse(low)):
+        return None
+    slots = [i for i, ch in enumerate(low) if ch in CONFUSIONS]
+    if not slots or len(slots) > MAX_SLOTS:
+        return None
+    found = set()
+    for mask in itertools.product((False, True), repeat=len(slots)):
+        if not any(mask):
+            continue
+        chars = list(low)
+        for i, swap in zip(slots, mask):
+            if swap:
+                chars[i] = CONFUSIONS[chars[i]]
+        cand = "".join(chars)
+        if is_known(cand) and any(p.normal_form in DOMAIN_LEMMAS for p in m.parse(cand)):
+            found.add(cand)
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def fix_domain_words(text: str) -> str:
+    words = list(WORD.finditer(text))
+    out, last = [], 0
+    for k, mt in enumerate(words):
+        w = mt.group()
+        cand = _domain_variant(w) if len(w) >= MIN_LEN and "-" not in w else None
+        if cand is not None:
+            prev = words[k - 1].group() if k else None
+            nxt = words[k + 1].group() if k + 1 < len(words) else None
+            first = k == 0 and not re.search(r"[A-Za-zА-Яа-яЁё]", text[:mt.start()])
+            if first or _agrees_with(cand, prev) or _agrees_with(cand, nxt):
+                out += [text[last:mt.start()], _with_case(w, cand)]
+                last = mt.end()
+    return "".join(out) + text[last:]
+
+
 def fix_confusions(text: str) -> str:
     text = SIX.sub("6", text)
-    return WORD.sub(lambda m: fix_word(m.group()), text)
+    text = WORD.sub(lambda m: fix_word(m.group()), text)
+    return fix_domain_words(text)

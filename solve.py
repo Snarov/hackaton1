@@ -12,10 +12,11 @@ def main(argv: list[str]) -> int:
         return 2
     src, dst = argv[1], argv[2]
     t0 = time.time()
-    from smetchik.pipeline import run
+    from smetchik.pipeline import public, run
 
-    answer = run(src)
-    report = answer.pop("_report", [])
+    full = run(src)
+    report = full.get("_report", [])
+    answer = public(full)
     with open(dst, "w", encoding="utf-8") as f:
         json.dump(answer, f, ensure_ascii=False, indent=1)
     # что не удалось прочитать — отдельным файлом рядом с ответом: в ответ не подставляется

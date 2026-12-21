@@ -1,0 +1,115 @@
+"""pipeline: public() убирает служебные ключи; run() отдаёт interface'у листы и сетки (keep)
+и ход работы (progress). OCR здесь не needed — движок подменяется заглушками."""
+import numpy as np
+import pytest
+
+import smetchik.pipeline as pipeline
+
+
+# ---------- public(): формат answer.json ----------
+
+def test_public_drops_service_keys_at_every_level():
+    raw = {
+        "materials": [{"page": 8, "name": "Кабель", "unit": "км", "qty": 0.15, "_rows": [2, 3]}],
+        "works": [{"page": 5, "name": "Монтаж", "unit": "шт", "qty": 6, "_rows": [1, 1]}],
+        "_report": [{"page": 8, "row": 2, "problem": "…", "text": "…"}],
+    }
+    assert pipeline.public(raw) == {
+        "materials": [{"page": 8, "name": "Кабель", "unit": "км", "qty": 0.15}],
+        "works": [{"page": 5, "name": "Монтаж", "unit": "шт", "qty": 6}],
+    }
+
+
+def test_public_keeps_empty_lists_and_does_not_mutate_input():
+    raw = {"materials": [], "works": [], "_report": []}
+    snapshot = {"materials": [], "works": [], "_report": []}
+    out = pipeline.public(raw)
+    assert out == {"materials": [], "works": []}
+    assert raw == snapshot  # вход не испорчен
+
+
+def test_public_drops_a_row_whose_only_extra_key_is_service():
+    # строка из одних служебных полей остаётся пустым словарём, а не исчезает
+    assert pipeline.public({"works": [{"_rows": [1, 2]}], "materials": []}) == {
+        "works": [{}], "materials": []}
+
+
+# ---------- run(): keep (листы и сетки) и progress (ход работы) ----------
+
+class _FakePage:
+    def __init__(self, number, kind, image):
+        self.number = number
+        self.kind = kind
+        self.image = image
+
+
+class _FakeTable:
+    def __init__(self, page, xs, ys):
+        self.page = page
+        self.xs = xs
+        self.ys = ys
+
+
+def _stub(monkeypatch, pages, tables_by_page):
+    """Подменяет тяжёлые зависимости run(): рендер, поворот/наклон, поиск таблицы, сборку."""
+    img_holder = {"img": pages[0].image if pages else np.zeros((1, 1), np.uint8)}
+    monkeypatch.setattr(pipeline, "render", lambda path: [p.image for p in pages])
+    monkeypatch.setattr(pipeline, "prepare", lambda i, raw: pages[i - 1])
+    monkeypatch.setattr(pipeline, "classify", lambda page: None)
+    monkeypatch.setattr(pipeline, "find_table",
+                        lambda page: tables_by_page.get(page.number))
+    monkeypatch.setattr(pipeline, "assemble_materials", lambda tables, report: [])
+    monkeypatch.setattr(pipeline, "assemble_works", lambda tables, report: [])
+    return img_holder
+
+
+def test_run_gives_the_interface_every_page_image_and_kind(monkeypatch):
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "spec", img), _FakePage(2, "other", img), _FakePage(3, "vor", img)]
+    _stub(monkeypatch, pages, {1: _FakeTable(1, [0, 4], [0, 6]), 3: _FakeTable(3, [0, 4], [0, 6])})
+
+    keep = {}
+    result = pipeline.run("документ.pdf", keep=keep)
+
+    # все листы (включая «не таблицу») — для просмотра; сетки — только у страниц с таблицей
+    assert keep["pages"] == {1: (img, "spec"), 2: (img, "other"), 3: (img, "vor")}
+    assert keep["tables"] == {1: ([0, 4], [0, 6]), 3: ([0, 4], [0, 6])}
+    assert result == {"materials": [], "works": [], "_report": []}
+
+
+def test_run_tables_hold_only_pages_that_have_a_table(monkeypatch):
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "spec", img), _FakePage(2, "other", img)]
+    # у второго листа таблицы нет: find_table возвращает None
+    _stub(monkeypatch, pages, {1: _FakeTable(1, [0, 4], [0, 6]), 2: None})
+
+    keep = {}
+    pipeline.run("документ.pdf", keep=keep)
+
+    assert set(keep["tables"]) == {1}  # лист «other» в сетки не попал
+
+
+def test_run_progress_reports_stage_done_total(monkeypatch):
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "spec", img), _FakePage(2, "vor", img)]
+    _stub(monkeypatch, pages, {1: _FakeTable(1, [0, 4], [0, 6]), 2: _FakeTable(2, [0, 4], [0, 6])})
+
+    calls = []
+    pipeline.run("документ.pdf", progress=lambda stage, done, total: calls.append((stage, done, total)))
+
+    # первый и последний этапы — рендер и сборка; между ними — по листу и по таблице на каждый
+    assert calls[0] == ("Рендер листов", 0, 1)
+    assert calls[-1] == ("Сборка ответа", 0, 1)
+    assert any(s.startswith("Лист") for s, _, _ in calls)
+    assert any(s.startswith("Таблица") for s, _, _ in calls)
+    # на каждый из двух листов — по одному шагу «Лист i из 2»
+    assert sum(1 for s, _, _ in calls if s.startswith("Лист")) == 2
+    assert sum(1 for s, _, _ in calls if s.startswith("Таблица")) == 2
+
+
+def test_run_works_without_progress_or_keep(monkeypatch):
+    # прогресс и keep — необязательные: без них run() всё равно возвращает ответ
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "spec", img)]
+    _stub(monkeypatch, pages, {1: _FakeTable(1, [0, 4], [0, 6])})
+    assert pipeline.run("документ.pdf") == {"materials": [], "works": [], "_report": []}

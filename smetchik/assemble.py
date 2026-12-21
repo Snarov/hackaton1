@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 
 from rapidfuzz import fuzz
 
-from .lexicon import fix_confusions
-from .tables import Cell, Table, clean_numeric
+from .lexicon import fix_confusions, fix_missing_letter, fix_word
+from .tables import Cell, Table, clean_numeric, looks_numeric
 
 # ---------- единицы ----------
 
@@ -34,7 +34,7 @@ SUP_LETTERS = "рвз"  # так OCR передаёт верхний индек�
 
 def unit_candidates(token: str) -> list[str]:
     t = token.lower().strip().strip(".,;: ")
-    t = t.replace("²", "2").replace("³", "3").replace(" ", "").replace("^", "")  # «м^2» — тот же индекс
+    t = re.sub(r"[ ^{}\\]", "", t.replace("²", "2").replace("³", "3"))  # «м^2», «м{3}», «м\3}» — тот же индекс
     t = "".join(UNIT_LATIN.get(ch, ch) for ch in t if ch not in SUP_MARKERS)
     slots = [i for i, ch in enumerate(t) if ch == "m"]
     out = []
@@ -141,6 +141,8 @@ def is_dash_line(text: str) -> bool:
 
 # латинские буквы, неотличимые от кириллических по начертанию
 LATIN_TWINS = str.maketrans("ABCEHKMOPTXYaceopxy", "АВСЕНКМОРТХУасеорху")
+CYR_TWINS = str.maketrans("АВСЕНКМОРТХУасеорху", "ABCEHKMOPTXYaceopxy")
+CYR_TWINS_SET = set("АВСЕНКМОРТХУасеорху")
 CYR = re.compile(r"[а-яёА-ЯЁ]")
 LAT = re.compile(r"[a-zA-Z]")
 
@@ -155,14 +157,41 @@ def fix_twins(text: str) -> str:
         if letters and all(ch in "ABCEHKMOPTXYaceopxy" for ch in letters):
             if CYR.search(tok) or len(letters) >= 2:
                 tok = tok.translate(LATIN_TWINS)
+        elif (sum(ch not in "ABCEHKMOPTXYaceopxy" for ch in letters) >= 2 and CYR.search(tok)
+              and all(ch in CYR_TWINS_SET for ch in CYR.findall(tok))):
+            # латинское слово (не меньше двух букв без двойников), где кириллица — только двойники
+            # («SОR», «LС/UРС»): в латиницу
+            tok = tok.translate(CYR_TWINS)
         elif letters and CYR.search(tok):
-            # смешанное слово с «настоящей» латиницей: двойники всё равно в кириллицу
+            # смешанное слово с «настоящей» латиницей и кириллицей без двойников: двойники в кириллицу
             tok = "".join(ch.translate(LATIN_TWINS) if ch in "ABCEHKMOPTXYaceopxy" else ch for ch in tok)
         # «3апас»: цифра 3 в начале кириллического слова — это «З»
         tok = re.sub(r"^3(?=[а-яё]{3,})", "З", tok)
         out.append(tok)
     # код страны в обозначении «ТУ BY …» остаётся латиницей
-    return re.sub(r"\b(ТУ)\s+ВУ\b", r"\1 BY", "".join(out))
+    text = re.sub(r"\b(ТУ)\s+ВУ\b", r"\1 BY", "".join(out))
+    return fix_digits(fix_standards(text))
+
+
+# «ГОСТ», прочитанный как «FОСТ», «ГОСт», «TOCT», «гост»: первая буква Г/F/T/Γ, дальше О, С, Т
+# в любом регистре и алфавите; за ним — пробел, номер или конец строки
+GOST = re.compile(r"(?<![A-Za-zА-Яа-яЁё])[ГгFfTtТΓ][ОоOo0][СсCc][ТтTt](?=[\s\d.\-–Р]|$)")
+
+
+def fix_standards(text: str) -> str:
+    return GOST.sub("ГОСТ", text)
+
+
+# буквы на месте цифр внутри размеров: «Дуз00» → «Ду300», «300Ох200омм» → «3000х2000мм».
+# «з» — перед цифрой после цифры, начала слова или условного прохода (Ду, DN, Dy);
+# «о» — после цифры, перед цифрой, «х» размера или единицей длины
+Z_DIGIT = re.compile(r"(?:(?<=\d)|(?<![А-Яа-яЁёA-Za-z])|(?<=Ду)|(?<=ДУ)|(?<=ду)|(?<=DN)|(?<=Dy))[зЗ](?=\d)")
+O_DIGIT = re.compile(r"(?<=\d)[оОoO]+(?=\d|[хx×]\d|(?:мм|см|м)(?![А-Яа-яЁё]))")
+
+
+def fix_digits(text: str) -> str:
+    text = Z_DIGIT.sub("3", text)
+    return O_DIGIT.sub(lambda m: "0" * len(m.group()), text)
 
 
 def clean_name(text: str) -> str:
@@ -170,6 +199,16 @@ def clean_name(text: str) -> str:
     t = LEAD_JUNK.sub("", t)
     t = TRAIL_JUNK.sub("", t)
     return re.sub(r"(\s*\.\s*){2,}$", "", t).strip()
+
+
+MARK_WORD = re.compile(r"(?<![А-Яа-яЁёA-Za-z\d])[а-яё]{4,}(?![А-Яа-яЁёA-Za-z\d])")
+
+
+def clean_mark(text: str) -> str:
+    """Марка — в основном коды и обозначения: их не трогаем, по словарю правим только
+    обычные слова строчными буквами: подмены и пропущенную букву («альом» → «альбом»)."""
+    t = fix_twins(" ".join(text.split()))
+    return MARK_WORD.sub(lambda m: fix_missing_letter(fix_word(m.group())), t)
 
 
 def has_value(c: Cell) -> bool:
@@ -208,8 +247,10 @@ def cell(table: Table, row: list[Cell], role: str) -> Cell:
 
 
 def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: list[str],
-         qtys: list[float | None]) -> None:
-    """Строка(и) ответа; двойные значения раскладываются по парам «единица — количество»."""
+         qtys: list[float | None], last_row: int | None = None) -> None:
+    """Строка(и) ответа; двойные значения раскладываются по парам «единица — количество».
+    Служебное поле «_rows» — строки таблицы, откуда взята запись (для показа в интерфейсе);
+    в answer.json не попадает."""
     if not qtys:
         return
     if len(units) == len(qtys):
@@ -228,7 +269,8 @@ def emit(out: list[dict], report: Report, page: int, r: int, base: dict, units: 
         if not u or not re.search(r"[а-яёa-z]", u):
             report.add(page, r, "нет единицы", f"{base.get('name', '')} [{u}]")
             continue
-        out.append({"page": page, **base, "unit": u, "qty": as_number(q)})
+        out.append({"page": page, **base, "unit": u, "qty": as_number(q),
+                    "_rows": [r, r if last_row is None else last_row]})
 
 
 # ---------- работы ----------
@@ -331,6 +373,18 @@ def is_section_title(name: str) -> bool:
     return len(letters) >= 3 and sum(ch.isupper() for ch in letters) / len(letters) >= 0.7
 
 
+# графы спецификации сверх тех, что идут в оценку: код продукции, завод-изготовитель, масса единицы,
+# примечание. В answer.json не попадают (формат ответа задан), в интерфейсе показываются.
+EXTRA_FIELDS = ("code", "supplier", "mass", "note")
+
+
+def extra_text(field: str, parts: list[str]) -> str:
+    text = " ".join(" ".join(parts).split())
+    if field == "mass":
+        return clean_numeric(text) if looks_numeric(text) else text
+    return fix_twins(text) if field == "code" else clean_name(text)
+
+
 def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
     items: list[dict] = []  # позиции в работе: page, row, pos, name, mark, unit_cell, qty_cell
     current: dict | None = None
@@ -345,6 +399,7 @@ def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
             name = cell_text(cell(t, row, "name"))
             pos = cell_text(cell(t, row, "pos"))
             mark = cell_text(cell(t, row, "mark"))
+            extra = {f: cell_text(cell(t, row, f)) for f in EXTRA_FIELDS}
             unit_cell, qty_cell = cell(t, row, "unit"), cell(t, row, "qty")
             if not (name or mark or has_value(qty_cell)):
                 continue
@@ -358,12 +413,17 @@ def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
                 continue
             if pos or current is None:
                 current = {"page": t.page, "row": r, "pos": pos.rstrip("."), "names": [], "marks": [],
-                           "unit": None, "qty": None}
+                           "unit": None, "qty": None, **{f: [] for f in EXTRA_FIELDS}}
                 items.append(current)
+            if current["page"] == t.page:
+                current["last_row"] = r  # последняя строка таблицы, относящаяся к позиции
             if name:
                 current["names"].append(name)
             if mark:
                 current["marks"].append(mark)
+            for f, v in extra.items():
+                if v:
+                    current[f].append(v)
             if has_value(qty_cell) and current["qty"] is None:
                 current["qty"], current["unit"] = qty_cell, unit_cell
                 current["qty_page"], current["qty_row"] = t.page, r
@@ -384,6 +444,8 @@ def assemble_materials(tables: list[Table], report: Report) -> list[dict]:
         except ValueError as e:
             report.add(it["page"], it["row"], "количество не прочитано", str(e))
             continue
-        base = {"pos": it["pos"], "name": name, "mark": fix_twins(" ".join(it["marks"]).strip())}
-        emit(materials, report, it["page"], it["row"], base, split_units(it["unit"]), qtys)
+        base = {"pos": it["pos"], "name": name, "mark": clean_mark(" ".join(it["marks"])),
+                **{f: extra_text(f, it[f]) for f in EXTRA_FIELDS}}
+        last = it.get("last_row")
+        emit(materials, report, it["page"], it["row"], base, split_units(it["unit"]), qtys, last)
     return materials

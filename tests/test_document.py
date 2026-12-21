@@ -16,11 +16,9 @@ pytestmark = pytest.mark.skipif(not PDFS, reason="нет документа в .
 
 @pytest.fixture(scope="module")
 def answer():
-    from smetchik.pipeline import run
+    from smetchik.pipeline import public, run
 
-    a = run(str(PDFS[0]))
-    a.pop("_report", None)
-    return a
+    return public(run(str(PDFS[0])))
 
 
 def test_same_as_committed_answer(answer):

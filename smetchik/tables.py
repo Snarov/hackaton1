@@ -14,7 +14,7 @@ import re
 import cv2
 import numpy as np
 
-from .classify import HEADER_COLUMNS, header_norm, stacked_texts, variant_score
+from .classify import EXTRA_COLUMNS, HEADER_COLUMNS, header_norm, stacked_texts, variant_score
 from .ocr import tesseract
 from .pages import Page, recognize
 
@@ -139,7 +139,7 @@ def header_band(page: Page) -> tuple[float, float] | None:
 
 def assign_roles(kind: str, header_texts: list[str]) -> dict[str, int]:
     """Роль графы по тексту её шапки: лучшая пара «роль — графа» без повторов."""
-    cols = HEADER_COLUMNS[kind]
+    cols = {**HEADER_COLUMNS[kind], **EXTRA_COLUMNS.get(kind, {})}
     scored = []
     for ci, text in enumerate(header_texts):
         t = header_norm(text)

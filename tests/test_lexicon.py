@@ -92,3 +92,16 @@ def test_extra_letter_ambiguous_is_not_guessed(monkeypatch):
     known = {"вабвгдежзик", "вабвгдежзиа"}  # «бабвгдежзика» → два слова одной ценой
     monkeypatch.setattr(lx, "is_known", lambda w: w.lower() in known)
     assert lx.fix_part("бабвгдежзика") == "бабвгдежзика"
+
+
+def test_real_word_swapped_into_domain_word():
+    # «труда»/«труды» — настоящие слова, но в наименовании это «труба»/«трубы»
+    assert fix_confusions("Труда стальная электросварная") == "Труба стальная электросварная"
+    assert fix_confusions("Труды напорные") == "Трубы напорные"
+    assert fix_confusions("монтаж стальной труды") == "монтаж стальной трубы"
+    assert fix_confusions("Затраты труда рабочих") == "Затраты труда рабочих"
+
+
+def test_ze_read_for_e():
+    assert fix_confusions("полизтиленовые") == "полиэтиленовые"
+    assert fix_confusions("звено связь") == "звено связь"

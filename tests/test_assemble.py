@@ -4,7 +4,9 @@ from tests.helpers import c, table
 
 
 def works(rows, page=5):
-    return assemble_works([table("vor", rows, page)], Report())
+    # служебные поля («_rows» — откуда взята строка) в ответ не входят
+    return [{k: v for k, v in w.items() if not k.startswith("_")}
+            for w in assemble_works([table("vor", rows, page)], Report())]
 
 
 def test_subitem_joins_parent_name():
@@ -129,3 +131,69 @@ def test_numbered_row_without_name_ends_previous_work():
     rep = Report()
     w = assemble_works([table("vor", rows6, 6), table("vor", rows7, 7)], rep)
     assert w[1]["name"] == "рытье" and any("не прочитано" in i["problem"] for i in rep.items)
+
+
+# ---------- служебное поле «_rows»: откуда взята строка (для подсветки в интерфейсе) ----------
+
+def test_materials_report_the_rows_they_come_from():
+    # позиция на двух строках таблицы: «_rows» — диапазон [начальная, конечная]
+    m = assemble_materials([table("spec", [
+        ["1", "2", "3", "4", "5"],                            # номера граф (строка 1, пропускается)
+        ["", "1.1 Кабель волоконно-", "", "", ""],                # строка 2 — начало позиции
+        ["", "-оптический", "ОКЛ-0,22-4", "км", "0,15"],          # строка 3 — конец позиции
+    ], page=8)], Report())
+    assert len(m) == 1
+    assert m[0]["_rows"] == [2, 3]
+    assert m[0]["name"] == "Кабель волоконно- -оптический"
+
+
+def test_single_row_material_starts_and_ends_on_same_row():
+    m = assemble_materials([table("spec", [
+        ["1", "2", "3", "4", "5"],                     # номера граф (строка 1)
+        ["", "1.1 Кабель", "ОКЛ", "км", "0,15"],       # строка 2 — вся позиция здесь
+    ], page=8)], Report())
+    assert m[0]["_rows"] == [2, 2]
+
+
+def test_works_cite_the_row_their_quantity_sits_on():
+    # у работ «_rows» — строка, где стоит количество; имя может тянуться с предыдущей,
+    # но highlighting всё равно указывает на строку с числом
+    w = assemble_works([table("vor", [
+        ["1", "Прокладка кабеля", "", ""],                # строка 1 — имя без количества
+        ["", c("– в лотке", 0.5), "км", "0,02"],          # строка 2 — продолжение и количество
+    ], page=5)], Report())
+    assert w[0]["_rows"] == [2, 2]
+
+
+def test_materials_read_all_spec_columns():
+    cols = ["pos", "name", "mark", "code", "supplier", "unit", "qty", "mass", "note"]
+    m = assemble_materials([table("spec", [
+        ["4", "Труда стальная электросварная", "ГОСТ 10704-91", "", "", "м", "11,5", "", "Футляр"],
+        ["1", "Задвижка клиновая", "", "", "", "шт", "1", "416,0", ""],
+        ["", "фланцевая DN 300", "30с41нж", "", "", "", "", "", ""],
+    ], page=7, cols=cols)], Report())
+    assert [(x["name"], x["mark"], x["mass"], x["note"]) for x in m] == [
+        ("Труба стальная электросварная", "ГОСТ 10704-91", "", "Футляр"),
+        ("Задвижка клиновая фланцевая DN 300", "30с41нж", "416,0", ""),
+    ]
+    from smetchik.pipeline import public
+    assert set(public({"materials": m})["materials"][0]) == {"page", "pos", "name", "mark", "unit", "qty"}
+
+
+def test_gost_and_letters_in_sizes():
+    from smetchik.assemble import clean_name, fix_twins
+    assert fix_twins("FОСТ 10704 - 91") == "ГОСТ 10704 - 91"
+    assert fix_twins("FOCT 3634 - 99") == "ГОСТ 3634 - 99"
+    assert clean_name("по ГОСт 12815 - 80") == "по ГОСТ 12815 - 80"
+    assert clean_name("Колонка с приводом Дуз00 тип V") == "Колонка с приводом Ду300 тип V"
+    assert clean_name("размер в плане 300Ох200омм") == "размер в плане 3000х2000мм"
+    assert clean_name("в 2о ряда, 10 оси") == "в 2о ряда, 10 оси"  # неоднозначное не трогаем
+    assert clean_name("Тостер") == "Тостер"
+
+
+def test_mark_words_and_latin_codes():
+    from smetchik.assemble import clean_mark, clean_name
+    assert clean_mark("Т.ПР. 901 - 09 - 1184,альом 1") == "Т.ПР. 901 - 09 - 1184,альбом 1"
+    assert clean_mark("ПуГВ-6") == "ПуГВ-6"
+    assert clean_name("ПЭ100 315 SОR17 питьевая") == "ПЭ100 315 SOR17 питьевая"  # «О» кириллицей → латиница
+    assert clean_name("SDR-ПЭ") == "SDR-ПЭ"
