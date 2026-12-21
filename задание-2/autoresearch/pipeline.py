@@ -10,6 +10,7 @@ page — номер страницы PDF, с 1.
 
 import bisect
 import json
+import math
 import os
 import re
 import sys
@@ -124,13 +125,14 @@ def remove_lines(img, grow=1, gray=False, noisy=None):
     общий порог по серому листу оставляет штрихи тонкими. noisy — решение о медиане,
     принятое по исходному листу (на увеличенном точка в 1 px уже пятно 2×2): тёмный крап
     скана общий порог не отсекает, медиана 3×3 на увеличенном листе убирает его и оставляет
-    штрихи.
+    штрихи. Для своих чернил (gray=False) крап решается по самому листу, noisy не нужен.
     """
+    assert noisy is None or gray, "noisy — только для серого листа"
     a = np.array(img)
     bw = ink(img)
     h = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (a.shape[1] // 30, 1)))
     v = cv2.morphologyEx(bw, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, a.shape[0] // 30)))
-    lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((2 * round(grow) + 1,) * 2, np.uint8))
+    lines = cv2.dilate(cv2.bitwise_or(h, v), np.ones((2 * math.ceil(grow) + 1,) * 2, np.uint8))
     if gray:
         a = cv2.medianBlur(a, 3) if noisy else a.copy()
         a[lines > 0] = 255
@@ -481,6 +483,7 @@ def ocr(img, path=None):
     level = tesserocr.RIL.WORD
     lines, w, h = [], img.width, img.height
     with tesserocr.PyTessBaseAPI(path=path or TESSDATA, lang="rus+eng", psm=tesserocr.PSM.SINGLE_BLOCK) as api:
+        api.SetVariable("thresholding_method", "0")  # общий порог Otsu (умолчание Tesseract 5) — явно
         api.SetImage(img)
         api.Recognize()
         for it in tesserocr.iterate_level(api.GetIterator(), level):
