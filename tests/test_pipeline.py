@@ -59,8 +59,9 @@ def _stub(monkeypatch, pages, tables_by_page):
     monkeypatch.setattr(pipeline, "render", lambda path: [p.image for p in pages])
     monkeypatch.setattr(pipeline, "prepare", lambda i, raw: pages[i - 1])
     monkeypatch.setattr(pipeline, "classify", lambda page: None)
+    monkeypatch.setattr(pipeline, "near_kind", lambda page: None)
     monkeypatch.setattr(pipeline, "find_table",
-                        lambda page: tables_by_page.get(page.number))
+                        lambda page, min_roles=0: tables_by_page.get(page.number))
     monkeypatch.setattr(pipeline, "assemble_materials", lambda tables, report: [])
     monkeypatch.setattr(pipeline, "assemble_works", lambda tables, report: [])
     monkeypatch.setattr(pipeline, "read_drawing", lambda page: [])
@@ -131,3 +132,27 @@ def test_run_reads_drawings_only_on_pages_without_table(monkeypatch):
     assert seen == [1, 3]
     assert [s for s in calls if s.startswith("Чертёж")] == ["Чертёж на листе 1: надписи", "Чертёж на листе 3: надписи"]
     assert "_crosscheck" in result and pipeline.public(result) == {"materials": [], "works": []}
+
+
+# ---------- лист, шапке которого не хватило одной графы ----------
+
+def test_run_checks_near_miss_page_by_header_cells(monkeypatch):
+    # детектор не нашёл одну надпись шапки: лист проверяется по ячейкам шапки (min_roles)
+    img = np.zeros((6, 4), np.uint8)
+    pages = [_FakePage(1, "other", img), _FakePage(2, "other", img)]
+    _stub(monkeypatch, pages, {})
+    monkeypatch.setattr(pipeline, "near_kind", lambda page: "vor")
+    asked = []
+
+    def find(page, min_roles=0):
+        asked.append((page.number, page.kind, min_roles))
+        return _FakeTable(1, [0, 4], [0, 6]) if page.number == 1 else None
+
+    monkeypatch.setattr(pipeline, "find_table", find)
+    seen = []
+    monkeypatch.setattr(pipeline, "read_drawing", lambda page: seen.append(page.number) or [])
+    keep = {}
+    pipeline.run("документ.pdf", keep=keep)
+    assert asked == [(1, "vor", pipeline.MIN_COLUMNS), (2, "vor", pipeline.MIN_COLUMNS)]
+    assert keep["pages"][1][1] == "vor" and set(keep["tables"]) == {1}
+    assert keep["pages"][2][1] == "other" and seen == [2]  # шапка не подтвердилась — это чертёж

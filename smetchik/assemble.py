@@ -4,7 +4,6 @@
 """
 from __future__ import annotations
 
-import itertools
 import re
 from dataclasses import dataclass, field
 
@@ -12,69 +11,9 @@ from rapidfuzz import fuzz
 
 from .lexicon import fix_six
 from .tables import Cell, Table, clean_numeric, looks_numeric
+from .units import norm_unit_token
 
 # ---------- единицы ----------
-
-# общий словарь единиц измерения в сметной и проектной документации
-UNITS = {
-    "м", "м2", "м3", "км", "мм", "см", "шт", "кг", "т", "л", "компл", "к-т", "кмпл", "уп", "пар",
-    "км.каб", "км.тр", "км.трассы", "км.ленты", "км.кабеля", "м.п", "п.м", "пог.м", "м.каб",
-    "участок", "уч", "стр.дл", "точка", "точ", "узел", "место", "пролет", "опора", "канал", "отв",
-    "маш.ч", "чел.ч", "ч", "смена", "100м", "1000м", "100м3", "1000м3", "100м2", "10м",
-}
-# латинские двойники в единицах; у m/M два прочтения: «м» и курсивная «т»
-UNIT_LATIN = {"a": "а", "b": "в", "c": "с", "e": "е", "k": "к", "o": "о", "p": "р", "x": "х", "y": "у",
-              "h": "н", "t": "т", "u": "и", "n": "п", "r": "г", "w": "ш", "d": "д", "l": "л", "ё": "е",
-              "α": "а", "δ": "б", "κ": "к", "ο": "о", "ρ": "р", "τ": "т", "μ": "м", "ε": "е"}
-# подмены распознавателя внутри единиц; применяются, только если без них единицы нет в словаре
-UNIT_CONFUSIONS = {"2": "г", "6": "б", "0": "о", "3": "з", "п": "л", "и": "п"}
-SUP_MARKERS = "$"
-SUP_LETTERS = "рвз"  # так OCR передаёт верхний индекс после «м»: «Мр», «Mв», «Мз»
-
-
-def unit_candidates(token: str) -> list[str]:
-    t = token.lower().strip().strip(".,;: ")
-    t = re.sub(r"[ ^{}\\]", "", t.replace("²", "2").replace("³", "3"))  # «м^2», «м{3}», «м\3}» — тот же индекс
-    t = "".join(UNIT_LATIN.get(ch, ch) for ch in t if ch not in SUP_MARKERS)
-    slots = [i for i, ch in enumerate(t) if ch == "m"]
-    out = []
-    for combo in itertools.product("мт", repeat=min(len(slots), 6)):
-        chars = list(t)
-        for i, ch in zip(slots, combo):
-            chars[i] = ch
-        out.append("".join(chars))
-    return out or [t]
-
-
-def in_units(u: str) -> bool:
-    u = u.rstrip(".")
-    return u in UNITS or re.sub(r"[23р]$", "", u) in UNITS
-
-
-def confusion_variants(u: str) -> list[str]:
-    """Варианты с одной заменой типичной ошибки OCR («к2» → «кг», «км.каδ» → «км.каб»)."""
-    return [u[:i] + UNIT_CONFUSIONS[ch] + u[i + 1:] for i, ch in enumerate(u) if ch in UNIT_CONFUSIONS]
-
-
-def norm_unit_token(token: str, sup: str = "") -> str:
-    """Одна единица: двойники → кириллица, словарь, верхний индекс для «м»."""
-    cands = unit_candidates(token)
-    known = [c for c in cands if in_units(c)]
-    if not known:
-        known = [v for c in cands for v in confusion_variants(c) if in_units(v)]
-    u = (known or cands)[0].rstrip(".")
-    # «мр», «м3$» и подобное: хвост после «м» — это верхний индекс, его цифру знаем отдельно
-    m = re.fullmatch(rf"м([23{SUP_LETTERS}])?", u)
-    if m:
-        tail = m.group(1) or ""
-        if tail in ("2", "3"):
-            u = "м" + tail
-        elif tail:
-            # на месте индекса буква-двойник: индекс есть, цифра — из голосования, иначе не прочитано
-            u = "м" + (sup or "?")
-        else:
-            u = "м" + sup
-    return u
 
 
 def split_units(cell: Cell) -> list[str]:

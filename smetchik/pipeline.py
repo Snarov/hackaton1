@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from .assemble import EXTRA_FIELDS, Report, assemble_materials, assemble_works
-from .classify import classify
+from .classify import MIN_COLUMNS, classify, near_kind
 from .context import settle_ties
 from .crosscheck import crosscheck
 from .drawings import read_drawing
@@ -61,10 +61,17 @@ def run(pdf_path: str, progress=None, keep: dict | None = None, trace: list[dict
         classify(page)
         pages.append(page)
     tables = []
-    todo = [p for p in pages if p.kind != "other"]
+    todo = [p for p in pages if p.kind != "other" or near_kind(p)]
     for j, page in enumerate(todo):
         say(f"Таблица на листе {page.number}: ячейки", j, len(todo))
-        table = find_table(page)
+        if page.kind == "other":
+            # шапка опознана не целиком: решают ячейки шапки, прочитанные по сетке
+            page.kind = near_kind(page)
+            table = find_table(page, min_roles=MIN_COLUMNS)
+            if table is None:
+                page.kind = "other"
+        else:
+            table = find_table(page)
         if table is not None:
             tables.append(table)
     settle_document(tables)
