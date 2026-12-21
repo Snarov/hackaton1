@@ -11,9 +11,19 @@
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
+Если `python3.12` нет (`command not found`), проще всего через [uv](https://docs.astral.sh/uv/) — он сам
+скачает Python 3.12, системный Python не трогается:
+
+```bash
+uv venv --python 3.12 --seed .venv && .venv/bin/pip install -r requirements.txt
+```
+
+(`--seed` кладёт в окружение pip, дальше все команды те же.) Или `brew install python@3.12` / `apt install python3.12-venv`.
+
 Что ещё нужно из окружения:
 
-- Python 3.11–3.12 (у колёс onnxruntime/opencv для 3.13+ может не быть сборок).
+- Python 3.11–3.12 (у колёс onnxruntime/opencv для 3.13+ может не быть сборок; системный `python3`
+  бывает новее — проверьте `python3 --version`).
 - Tesseract 5 — только бинарник: `brew install tesseract` / `apt install tesseract-ocr`.
   Языковая модель не нужна: она в `models/tessdata/` (tessdata_best `eng`, запасной путь для чисел).
 - Модели RapidOCR (детектор PP-OCRv6 small, распознаватель PP-OCRv5 eslav) — в `models/rapidocr/`,
