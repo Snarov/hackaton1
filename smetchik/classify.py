@@ -100,7 +100,6 @@ def column_hits(texts: list[str], columns: dict[str, list[str]]) -> dict[str, st
 def classify(page: Page) -> str:
     texts = stacked_texts(page)
     scores = {kind: column_hits(texts, cols) for kind, cols in HEADER_COLUMNS.items()}
-    page.kind_scores = {k: sorted(v) for k, v in scores.items()}
     best = max(scores, key=lambda k: len(scores[k]))
     page.kind = best if len(scores[best]) >= MIN_COLUMNS else "other"
     return page.kind

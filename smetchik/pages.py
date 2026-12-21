@@ -41,11 +41,8 @@ class Line:
 class Page:
     number: int  # с 1
     image: np.ndarray  # выпрямленный лист, оттенки серого
-    rotation: int  # сколько раз повёрнут на 90° против часовой
-    skew: float  # исправленный наклон, градусы
     lines: list[Line] = field(default_factory=list)
     kind: str = "other"  # vor | spec | other
-    kind_scores: dict = field(default_factory=dict)
 
 
 def render(pdf_path: str, dpi: int = DPI) -> list[np.ndarray]:
@@ -54,10 +51,6 @@ def render(pdf_path: str, dpi: int = DPI) -> list[np.ndarray]:
         return [np.asarray(p.render(scale=dpi / 72, grayscale=True).to_pil().convert("L")) for p in pdf]
     finally:
         pdf.close()
-
-
-def _rgb(img: np.ndarray) -> np.ndarray:
-    return np.stack([img] * 3, axis=-1) if img.ndim == 2 else img
 
 
 def detect(img: np.ndarray) -> np.ndarray:
@@ -195,4 +188,4 @@ def prepare(number: int, raw: np.ndarray) -> Page:
     angle = skew_angle(img)
     if abs(angle) > 0.05:
         img = rotate(img, angle)
-    return Page(number=number, image=img, rotation=k, skew=angle, lines=ocr_lines(img))
+    return Page(number=number, image=img, lines=ocr_lines(img))

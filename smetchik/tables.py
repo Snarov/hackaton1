@@ -7,16 +7,15 @@
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
 import re
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
-from .classify import EXTRA_COLUMNS, HEADER_COLUMNS, header_norm, stacked_texts, variant_score
-from .ocr import tesseract
+from .classify import EXTRA_COLUMNS, HEADER_COLUMNS, header_norm, variant_score
 from .decode import read_line
+from .ocr import tesseract_digits
 from .pages import Page, read_lattice, recognize
 
 
@@ -59,7 +58,6 @@ class Cell:
     score: float = 0.0
     lines: list[tuple[str, float]] = field(default_factory=list)
     ink: int = 0
-    source: str = ""  # rapid | tesseract
     sup: str = ""  # верхний индекс в единице измерения: "2" | "3" | ""
     indent: float = 0.0  # отступ первой строки текста от левой границы ячейки, доля ширины
     struck: list[str] = field(default_factory=list)  # зачёркнутые строки (в text не входят)
@@ -74,10 +72,6 @@ class Table:
     roles: dict[str, int]  # роль графы → индекс
     header_rows: int  # сколько строк сверху занимает шапка
     cells: list[list[Cell]] = field(default_factory=list)
-
-    @property
-    def n_cols(self) -> int:
-        return len(self.xs) - 1
 
     def role_of(self, col: int) -> str | None:
         for role, c in self.roles.items():
@@ -395,12 +389,11 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
         text, score = lat.text, lat.score
         if role in WORD_ROLES:
             text = read_line(lat, lowercase_only=role in CODE_ROLES, agreement=role not in CODE_ROLES)
-        source = "rapid"
         if role in NUMERIC_ROLES and not looks_numeric(text):
-            alt = tesseract(crop, lang="eng", psm=7, whitelist=NUMERIC_CHARS)
+            alt = tesseract_digits(crop, NUMERIC_CHARS)
             if looks_numeric(alt):
-                text, score, source = alt, 0.5, "tesseract"
-        return band, text.strip(), score, source
+                text, score = alt, 0.5
+        return band, text.strip(), score
 
     bands = text_bands(ink, line_h)
     if bands:
@@ -413,14 +406,13 @@ def read_cell(clean: np.ndarray, ink: np.ndarray, role: str | None, line_h: floa
             kept = [r for r in split if r[1] and not is_noise(r[1], r[2], role)]
             if kept and np.mean([r[2] for r in kept]) > reads[0][2]:
                 reads = kept
-        for b, text, score, source in reads:
+        for b, text, score in reads:
             if not text or is_noise(text, score, role):
                 continue
             if role in STRIKE_ROLES and bw is not None and is_struck(bw, b):
                 cell.struck.append(text)  # зачёркнутое значение не используем
                 continue
             cell.lines.append((text, score))
-            cell.source = cell.source or source
             if role == "unit" and not cell.sup:
                 cell.sup = superscript(clean, ink, b, text)
     cell.text = "\n".join(t for t, _ in cell.lines)
@@ -520,6 +512,3 @@ def find_table(page: Page) -> Table | None:
         for r in range(header_rows, len(ys) - 1)
     ]
     return table
-
-
-__all__ = ["Table", "Cell", "find_table", "clean_numeric", "looks_numeric", "stacked_texts"]

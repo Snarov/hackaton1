@@ -7,20 +7,19 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
-MODELS = ROOT / "models"
+MODELS = Path(__file__).resolve().parent.parent / "models"
 TESSDATA = MODELS / "tessdata"
 RAPID = MODELS / "rapidocr"
 
 
-@lru_cache(maxsize=None)
-def rapid_engine(rec_model: str = "eslav_PP-OCRv5_rec_mobile.onnx"):
+@lru_cache(maxsize=1)
+def rapid_engine():
     from rapidocr import LangRec, OCRVersion, RapidOCR
 
     paths = {
         "det": RAPID / "PP-OCRv6_det_small.onnx",
         "cls": RAPID / "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
-        "rec": RAPID / rec_model,
+        "rec": RAPID / "eslav_PP-OCRv5_rec_mobile.onnx",
     }
     missing = [str(p) for p in paths.values() if not p.is_file()]
     if missing:
@@ -37,12 +36,14 @@ def rapid_engine(rec_model: str = "eslav_PP-OCRv5_rec_mobile.onnx"):
     })
 
 
+def _rgb(img: np.ndarray) -> np.ndarray:
+    return np.stack([img] * 3, axis=-1) if img.ndim == 2 else img
+
+
 def rapid(img: np.ndarray, det: bool, cls: bool, rec: bool):
     """Единственная точка вызова RapidOCR. Флаги передаются всегда: движок запоминает их
     между вызовами, и без явной передачи результат зависел бы от предыдущего вызова."""
-    if img.ndim == 2:
-        img = np.stack([img] * 3, axis=-1)
-    return rapid_engine()(img, use_det=det, use_cls=cls, use_rec=rec)
+    return rapid_engine()(_rgb(img), use_det=det, use_cls=cls, use_rec=rec)
 
 
 def rec_probs(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
@@ -51,10 +52,8 @@ def rec_probs(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
     кадра, а нам нужны и вторые варианты — для подбора слова по словарю (см. decode.py).
     Подготовка изображения та же, что у RapidOCR при det=False, cls=False: жадный разбор
     этих вероятностей даёт ровно его текст и оценку."""
-    if img.ndim == 2:
-        img = np.stack([img] * 3, axis=-1)
     eng = rapid_engine()
-    img, _ = eng.preprocess_img(eng.load_img(img))
+    img, _ = eng.preprocess_img(eng.load_img(_rgb(img)))
     rec = eng._load_rec_model()
     h, w = img.shape[:2]
     _, H, W = rec.rec_image_shape
@@ -63,19 +62,10 @@ def rec_probs(img: np.ndarray) -> tuple[np.ndarray, list[str]]:
     return probs, rec.postprocess_op.character
 
 
-def rapid_ocr(img: np.ndarray):
-    """Возвращает [(box(4x2), text, score)]."""
-    r = rapid(img, det=True, cls=True, rec=True)
-    if r.boxes is None:
-        return []
-    return [(np.asarray(b), t, float(s)) for b, t, s in zip(r.boxes, r.txts, r.scores)]
-
-
-def tesseract(img, lang: str = "rus", psm: int = 7, whitelist: str | None = None) -> str:
+def tesseract_digits(img: np.ndarray, whitelist: str) -> str:
+    """Одна строка Tesseract'ом (модель eng) только из знаков whitelist — запасной путь для чисел."""
     import pytesseract
 
     os.environ["TESSDATA_PREFIX"] = str(TESSDATA)
-    cfg = f"--psm {psm} --oem 1"
-    if whitelist:
-        cfg += f" -c tessedit_char_whitelist={whitelist}"
-    return pytesseract.image_to_string(img, lang=lang, config=cfg).strip()
+    cfg = f"--psm 7 --oem 1 -c tessedit_char_whitelist={whitelist}"
+    return pytesseract.image_to_string(img, lang="eng", config=cfg).strip()
